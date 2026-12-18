@@ -72,3 +72,47 @@ export function generateCoverSvgDataUrl(opts: CoverOptions): string {
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
+
+const COVER_CACHE_LIMIT = 600
+const coverCache = new Map<string, string>()
+
+function hashId(id: string): number {
+  let h = 17
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0
+  return h
+}
+
+function pickPrimary(seed: number): string {
+  const palette = ['#1d4ed8', '#6d28d9', '#be185d', '#047857', '#0f766e', '#b45309']
+  return palette[seed % palette.length]
+}
+
+/**
+ * 惰性生成并缓存曲目封面。清单里的占位曲目不带封面，只有在真正需要渲染时
+ * 才根据曲名/艺术家/强调色生成 SVG，避免一次性生成数千张封面。
+ */
+export function ensureSongCover(song: { id: string; title: string; artist: string; bpm: number; accentColor: string; coverSvgDataUrl: string }): string {
+  if (song.coverSvgDataUrl) return song.coverSvgDataUrl
+  const cached = coverCache.get(song.id)
+  if (cached) return cached
+
+  const seed = hashId(song.id)
+  const svg = generateCoverSvgDataUrl({
+    title: song.title,
+    subtitle: `${song.artist} · ${song.bpm} BPM`,
+    primaryColor: pickPrimary(seed),
+    secondaryColor: song.accentColor || '#38bdf8',
+    seed
+  })
+
+  if (coverCache.size >= COVER_CACHE_LIMIT) coverCache.clear()
+  coverCache.set(song.id, svg)
+  return svg
+}
+
+/**
+ * 曲库重新加载或筛选结果变化后清空封面缓存。
+ */
+export function clearCoverCache(): void {
+  coverCache.clear()
+}

@@ -5,3 +5,4 @@ dist
 PLAN.md
 .incontrol/
 reference/
+*.log

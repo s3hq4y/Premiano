@@ -201,7 +201,8 @@ class PianoAudioEngine {
     midiNotes: number[],
     velocity = 0.8,
     durationMs: number = AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS,
-    voiceKey?: string
+    voiceKey?: string,
+    delaySec = 0
   ): string {
     const ctx = this.ensureContext()
     if (!this.soundboardInput || midiNotes.length === 0) return ''
@@ -221,14 +222,15 @@ class PianoAudioEngine {
     }
 
     const now = ctx.currentTime
+    const startTime = now + Math.max(0, delaySec)
     const clampedVel = Math.max(0.12, Math.min(1, velocity))
     const noteCountFactor = 1 / Math.sqrt(Math.max(1, midiNotes.length))
     const holdSec = Math.max(0.18, durationMs / 1000)
     const targetGain = 0.78 * clampedVel * noteCountFactor
 
     const voiceGroupGain = ctx.createGain()
-    voiceGroupGain.gain.setValueAtTime(0.0001, now)
-    voiceGroupGain.gain.linearRampToValueAtTime(targetGain, now + 0.003)
+    voiceGroupGain.gain.setValueAtTime(0.0001, startTime)
+    voiceGroupGain.gain.linearRampToValueAtTime(targetGain, startTime + 0.003)
     voiceGroupGain.connect(this.soundboardInput)
 
     const noteNodes: VoiceNoteNodes[] = []
@@ -259,10 +261,10 @@ class PianoAudioEngine {
       const filter = ctx.createBiquadFilter()
       filter.type = 'lowpass'
       filter.Q.value = 0.65
-      filter.frequency.setValueAtTime(startCutoff, now)
+      filter.frequency.setValueAtTime(startCutoff, startTime)
       filter.frequency.exponentialRampToValueAtTime(
         sustainCutoff,
-        now + Math.min(1.15, Math.max(0.15, holdSec * 0.85))
+        startTime + Math.min(1.15, Math.max(0.15, holdSec * 0.85))
       )
 
       let panner: StereoPannerNode | null = null
@@ -282,7 +284,7 @@ class PianoAudioEngine {
         filter.connect(voiceGroupGain)
       }
 
-      source.start(now)
+      source.start(startTime)
 
       noteNodes.push({
         source,
@@ -351,7 +353,7 @@ class PianoAudioEngine {
     const autoTimer = window.setTimeout(() => {
       this.activeVoices.delete(key)
       cleanup(false)
-    }, effectiveHoldSec * 1000)
+    }, (Math.max(0, startTime - now) + effectiveHoldSec) * 1000)
 
     this.activeVoices.set(key, {
       stop: (immediate = false) => {

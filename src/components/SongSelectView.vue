@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Disc3,
   Heart,
@@ -16,9 +18,16 @@ import {
   Upload,
   Volume2
 } from 'lucide-vue-next'
-import { LANES_12K, PLAYER_PROFILE, SCROLL_CONFIG } from '@/config/gameConfig'
+import {
+  BUILTIN_LIBRARY_CONFIG,
+  LANES_12K,
+  PLAYER_PROFILE,
+  SCROLL_CONFIG,
+  SONG_CAROUSEL_CONFIG
+} from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
 import type { GameSettings, ModState, ScoreRecord, SongDifficulty, SongItem } from '@/types/game'
+import { ensureSongCover } from '@/utils/coverGenerator'
 import { approachMsToSpeedRating, formatDurationMs, formatKeyLabel } from '@/utils/musicTheory'
 
 const props = defineProps<{
@@ -29,6 +38,8 @@ const props = defineProps<{
   mods: ModState
   scores: ScoreRecord[]
   sessionStartMs: number
+  libraryReady: boolean
+  libraryError: string | null
 }>()
 
 const emit = defineEmits<{
@@ -50,17 +61,35 @@ const showModMenu = ref(false)
 const isDraggingFile = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const nowTick = ref(Date.now())
+const page = ref(1)
+const carouselEl = ref<HTMLElement | null>(null)
 
 let clockTimer: number | null = null
+let curveRaf = 0
+let resizeObserver: ResizeObserver | null = null
 
 onMounted(() => {
   clockTimer = window.setInterval(() => {
     nowTick.value = Date.now()
   }, 1000)
+
+  void nextTick(() => {
+    updateCardCurve()
+    if (typeof ResizeObserver !== 'undefined' && carouselEl.value) {
+      resizeObserver = new ResizeObserver(() => scheduleCurveUpdate())
+      resizeObserver.observe(carouselEl.value)
+    }
+  })
 })
 
 onUnmounted(() => {
   if (clockTimer !== null) window.clearInterval(clockTimer)
+  if (curveRaf) {
+    cancelAnimationFrame(curveRaf)
+    curveRaf = 0
+  }
+  resizeObserver?.disconnect()
+  resizeObserver = null
 })
 
 const currentTimeStr = computed(() => new Date(nowTick.value).toTimeString().slice(0, 8))
@@ -74,13 +103,14 @@ const uptimeStr = computed(() => {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 })
 
-const selectedSong = computed<SongItem>(() => {
-  return props.songs.find((s) => s.id === props.selectedSongId) ?? props.songs[0]
+const selectedSong = computed<SongItem | null>(() => {
+  return props.songs.find((s) => s.id === props.selectedSongId) ?? props.songs[0] ?? null
 })
 
-const selectedDifficulty = computed<SongDifficulty>(() => {
+const selectedDifficulty = computed<SongDifficulty | null>(() => {
   const song = selectedSong.value
-  return song.difficulties.find((d) => d.id === props.selectedDifficultyId) ?? song.difficulties[0]
+  if (!song) return null
+  return song.difficulties.find((d) => d.id === props.selectedDifficultyId) ?? song.difficulties[0] ?? null
 })
 
 const filteredSongs = computed(() => {
@@ -111,9 +141,73 @@ const filteredSongs = computed(() => {
   return list
 })
 
+const pageSize = BUILTIN_LIBRARY_CONFIG.SONG_PAGE_SIZE
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredSongs.value.length / pageSize)))
+
+watch([searchQuery, maxStarFilter, sourceFilter, sortBy], () => {
+  page.value = 1
+})
+
+watch(totalPages, (tp) => {
+  if (page.value > tp) page.value = tp
+})
+
+const pagedSongs = computed(() => {
+  const start = (page.value - 1) * pageSize
+  return filteredSongs.value.slice(start, start + pageSize)
+})
+
+function goPage(next: number) {
+  page.value = Math.max(1, Math.min(totalPages.value, next))
+}
+
+function updateCardCurve() {
+  const container = carouselEl.value
+  if (!container) return
+
+  const containerRect = container.getBoundingClientRect()
+  const viewportCenter = containerRect.top + containerRect.height / 2
+  const halfViewport = Math.max(1, containerRect.height / 2)
+  const wraps = container.querySelectorAll<HTMLElement>('.song-card-wrap')
+
+  wraps.forEach((wrap) => {
+    const card = wrap.querySelector<HTMLElement>('.song-card')
+    const cardRect = (card ?? wrap).getBoundingClientRect()
+    const cardCenter = cardRect.top + cardRect.height / 2
+    const distance = Math.min(1, Math.abs(cardCenter - viewportCenter) / halfViewport)
+    const curveInset =
+      SONG_CAROUSEL_CONFIG.MAX_CURVE_INSET_PX *
+      Math.pow(distance, SONG_CAROUSEL_CONFIG.CURVE_DISTANCE_EXPONENT)
+    const isSelected = wrap.dataset.selected === 'true'
+    const inset = isSelected
+      ? Math.max(0, curveInset - SONG_CAROUSEL_CONFIG.SELECTED_INSET_REDUCTION_PX)
+      : curveInset
+    wrap.style.setProperty('--curve-offset', `${inset.toFixed(1)}px`)
+  })
+}
+
+function scheduleCurveUpdate() {
+  if (curveRaf) return
+  curveRaf = requestAnimationFrame(() => {
+    curveRaf = 0
+    updateCardCurve()
+  })
+}
+
+watch(
+  [pagedSongs, () => props.selectedSongId, () => props.selectedDifficultyId],
+  () => {
+    void nextTick(updateCardCurve)
+  },
+  { flush: 'post' }
+)
+
 const difficultyScores = computed(() => {
+  const song = selectedSong.value
+  const diff = selectedDifficulty.value
+  if (!song || !diff) return []
   return props.scores
-    .filter((s) => s.songId === selectedSong.value.id && s.difficultyId === selectedDifficulty.value.id)
+    .filter((s) => s.songId === song.id && s.difficultyId === diff.id)
     .sort((a, b) => b.score - a.score)
 })
 
@@ -123,8 +217,10 @@ const personalBestRank = computed(() => (personalBest.value ? 1 : null))
 
 const bestGradeByDiff = computed(() => {
   const map = new Map<string, string>()
+  const song = selectedSong.value
+  if (!song) return map
   for (const s of props.scores) {
-    if (s.songId !== selectedSong.value.id) continue
+    if (s.songId !== song.id) continue
     if (!map.has(s.difficultyId)) map.set(s.difficultyId, s.grade)
   }
   return map
@@ -151,6 +247,11 @@ const blackBindingPreview = computed(() =>
     .map((l) => formatKeyLabel(props.settings.keyBindings[l.index]))
     .join(' ')
 )
+
+const selectedSongCover = computed(() => {
+  const song = selectedSong.value
+  return song ? ensureSongCover(song) : ''
+})
 
 function starColor(star: number): string {
   if (star < 2.2) return '#4ade80'
@@ -214,13 +315,13 @@ function resetFilters() {
   maxStarFilter.value = 10
   sourceFilter.value = 'all'
   sortBy.value = 'default'
+  page.value = 1
 }
 
 function toggleMod(key: keyof ModState) {
   emit('update:mods', { ...props.mods, [key]: !props.mods[key] })
 }
 </script>
-
 <template>
   <div
     class="song-select-shell"
@@ -228,7 +329,7 @@ function toggleMod(key: keyof ModState) {
     @dragleave.self="isDraggingFile = false"
     @drop="handleDrop"
   >
-    <div class="bg-layer" :style="{ backgroundImage: `url(${selectedSong.coverSvgDataUrl})` }" />
+    <div class="bg-layer" :style="{ backgroundImage: `url(${selectedSongCover})` }" />
     <div class="bg-vignette" />
 
     <header class="top-bar">
@@ -269,160 +370,171 @@ function toggleMod(key: keyof ModState) {
 
     <main class="arena-grid">
       <section class="left-panel">
-        <div class="song-hero">
-          <div class="hero-tags">
-            <span class="status-badge" :class="selectedSong.sourceType">{{ selectedSong.statusLabel }}</span>
-            <button
-              v-if="selectedSong.sourceType === 'imported'"
-              class="delete-song-btn"
-              title="移除此导入曲目"
-              @click="emit('deleteImportedSong', selectedSong.id)"
-            >
-              <Trash2 :size="13" />
-              删除
-            </button>
-          </div>
-
-          <h1 class="song-title">{{ selectedSong.title }}</h1>
-          <p class="song-artist">{{ selectedSong.artist }}</p>
-
-          <div class="meta-strip">
-            <span><Play :size="13" /> {{ selectedSong.playCount }}</span>
-            <span><Heart :size="13" /> {{ selectedSong.favoriteCount }}</span>
-            <span><Clock :size="13" /> {{ formatDurationMs(selectedSong.durationMs) }}</span>
-            <span><Disc3 :size="13" /> {{ selectedSong.bpm }} BPM</span>
-          </div>
-
-          <div class="diff-banner">
-            <span class="star-pill" :style="{ backgroundColor: starColor(selectedDifficulty.starRating) }">
-              ★ {{ selectedDifficulty.starRating.toFixed(2) }}
-            </span>
-            <span class="diff-name">{{ selectedDifficulty.name }}</span>
-            <span class="mapper-by">mapped by <strong>{{ selectedDifficulty.mapper }}</strong></span>
-          </div>
-
-          <div class="stats-grid">
-            <div class="count-stat">
-              <span class="lbl">单点</span>
-              <strong>{{ selectedDifficulty.tapCount }}</strong>
-            </div>
-            <div class="count-stat">
-              <span class="lbl">长条</span>
-              <strong>{{ selectedDifficulty.holdCount }}</strong>
-            </div>
-
-            <div class="bar-stat">
-              <div class="bar-top"><span>按键数量</span><strong>12</strong></div>
-              <div class="mini-bar"><div class="mini-fill" style="width: 100%; background: #38bdf8" /></div>
-            </div>
-
-            <div class="bar-stat">
-              <div class="bar-top"><span>准度要求</span><strong>{{ selectedDifficulty.od.toFixed(1) }}</strong></div>
-              <div class="mini-bar">
-                <div class="mini-fill" :style="{ width: `${selectedDifficulty.od * 10}%`, background: '#a3e635' }" />
-              </div>
-            </div>
-
-            <div class="bar-stat speed-stat">
-              <div class="bar-top">
-                <span>掉落速度 ({{ settings.approachTimeMs }}ms)</span>
-                <div class="speed-inline-ctrl">
-                  <button @click="stepApproachTime(50)" title="减慢 (+50ms)"><Minus :size="11" /></button>
-                  <strong>{{ speedRating }}</strong>
-                  <button @click="stepApproachTime(-50)" title="加快 (-50ms)"><Plus :size="11" /></button>
-                </div>
-              </div>
-              <div class="mini-bar">
-                <div
-                  class="mini-fill"
-                  :style="{ width: `${Math.min(100, (speedRating / 36) * 100)}%`, background: '#ff66aa' }"
-                />
-              </div>
-            </div>
-          </div>
+        <div v-if="!selectedSong || !selectedDifficulty" class="empty-ranks">
+          <p>曲库载入中…</p>
+          <span v-if="libraryError">{{ libraryError }}</span>
         </div>
 
-        <div class="panel-tabs">
-          <button :class="{ active: activeTab === 'details' }" @click="activeTab = 'details'">详情</button>
-          <button :class="{ active: activeTab === 'leaderboard' }" @click="activeTab = 'leaderboard'">排行榜</button>
-          <div class="tab-filters">
-            <span class="filter-chip">范围: 本地</span>
-            <span class="filter-chip" v-if="activeModLabels.length > 0">模组: {{ activeModLabels.join('+') }}</span>
-          </div>
-        </div>
-
-        <div class="tab-content">
-          <template v-if="activeTab === 'leaderboard'">
-            <div v-if="difficultyScores.length === 0" class="empty-ranks">
-              <p>当前难度暂无本地成绩记录</p>
-              <span>点击右下角启动按钮开始演奏，或开启「模组 → AutoPlay」预览演示。</span>
+        <template v-else>
+          <div class="song-hero">
+            <div class="hero-tags">
+              <span class="status-badge" :class="selectedSong.sourceType">{{ selectedSong.statusLabel }}</span>
+              <button
+                v-if="selectedSong.sourceType === 'imported'"
+                class="delete-song-btn"
+                title="移除此导入曲目"
+                @click="emit('deleteImportedSong', selectedSong.id)"
+              >
+                <Trash2 :size="13" />
+                删除
+              </button>
             </div>
-            <div v-else class="rank-list">
-              <div v-for="(rec, idx) in difficultyScores" :key="rec.id" class="rank-row">
-                <span class="rank-idx">#{{ idx + 1 }}</span>
-                <div class="rank-avatar">{{ rec.playerName[0] }}</div>
-                <div class="rank-player">
-                  <div class="p-name">{{ rec.playerName }}</div>
-                  <div class="p-sub">{{ rec.mods.length ? rec.mods.join(' · ') : 'Standard' }}</div>
+
+            <h1 class="song-title">{{ selectedSong.title }}</h1>
+            <p class="song-artist">{{ selectedSong.artist }}</p>
+
+            <div class="meta-strip">
+              <span><Play :size="13" /> {{ selectedSong.playCount }}</span>
+              <span><Heart :size="13" /> {{ selectedSong.favoriteCount }}</span>
+              <span><Clock :size="13" /> {{ formatDurationMs(selectedSong.durationMs) }}</span>
+              <span><Disc3 :size="13" /> {{ selectedSong.bpm }} BPM</span>
+            </div>
+
+            <div class="diff-banner">
+              <span class="star-pill" :style="{ backgroundColor: starColor(selectedDifficulty.starRating) }">
+                ★ {{ selectedDifficulty.starRating.toFixed(2) }}
+              </span>
+              <span class="diff-name">{{ selectedDifficulty.name }}</span>
+              <span class="mapper-by">mapped by <strong>{{ selectedDifficulty.mapper }}</strong></span>
+            </div>
+
+            <div class="stats-grid">
+              <div class="count-stat">
+                <span class="lbl">单点</span>
+                <strong>{{ selectedDifficulty.tapCount }}</strong>
+              </div>
+              <div class="count-stat">
+                <span class="lbl">长条</span>
+                <strong>{{ selectedDifficulty.holdCount }}</strong>
+              </div>
+
+              <div class="bar-stat">
+                <div class="bar-top"><span>按键数量</span><strong>12</strong></div>
+                <div class="mini-bar"><div class="mini-fill" style="width: 100%; background: #38bdf8" /></div>
+              </div>
+
+              <div class="bar-stat">
+                <div class="bar-top"><span>准度要求</span><strong>{{ selectedDifficulty.od.toFixed(1) }}</strong></div>
+                <div class="mini-bar">
+                  <div class="mini-fill" :style="{ width: `${selectedDifficulty.od * 10}%`, background: '#a3e635' }" />
                 </div>
-                <div class="rank-metric"><span>最大连击</span><strong>{{ rec.maxCombo }}x</strong></div>
-                <div class="rank-metric"><span>准确率</span><strong>{{ rec.accuracy.toFixed(2) }}%</strong></div>
-                <div class="rank-score">{{ rec.score.toLocaleString() }}</div>
-                <div class="grade-badge" :class="`grade-${rec.grade}`">{{ rec.grade }}</div>
               </div>
-            </div>
 
-            <div class="pb-wrap">
-              <div class="pb-heading">
-                个人最佳 ({{ personalBestRank ?? '—' }} / {{ Math.max(difficultyScores.length, 1) }})
-              </div>
-              <div class="personal-best-bar">
-                <template v-if="personalBest">
-                  <span class="pb-rank">#{{ personalBestRank }}</span>
-                  <div class="rank-avatar pb-avatar">{{ personalBest.playerName[0] }}</div>
-                  <div class="rank-player">
-                    <div class="p-name">{{ personalBest.playerName }}</div>
-                    <div class="p-sub">{{ personalBest.mods.length ? personalBest.mods.join(' · ') : 'Standard' }}</div>
+              <div class="bar-stat speed-stat">
+                <div class="bar-top">
+                  <span>掉落速度 ({{ settings.approachTimeMs }}ms)</span>
+                  <div class="speed-inline-ctrl">
+                    <button @click="stepApproachTime(50)" title="减慢 (+50ms)"><Minus :size="11" /></button>
+                    <strong>{{ speedRating }}</strong>
+                    <button @click="stepApproachTime(-50)" title="加快 (-50ms)"><Plus :size="11" /></button>
                   </div>
-                  <div class="rank-metric"><span>最大连击</span><strong>{{ personalBest.maxCombo }}x</strong></div>
-                  <div class="rank-metric"><span>准确率</span><strong>{{ personalBest.accuracy.toFixed(2) }}%</strong></div>
-                  <strong class="pb-score">{{ personalBest.score.toLocaleString() }}</strong>
-                  <span class="grade-badge" :class="`grade-${personalBest.grade}`">{{ personalBest.grade }}</span>
-                </template>
-                <template v-else>
-                  <span class="pb-none">暂无记录 — 等待首战刷新</span>
-                </template>
-              </div>
-            </div>
-          </template>
-
-          <template v-else>
-            <div class="details-box">
-              <div class="detail-card">
-                <h4>谱面说明</h4>
-                <p>{{ selectedSong.description || '12K 跨八度钢琴映射谱面：同音名归入同一按键轨道，击打保留原 MIDI 音高。' }}</p>
-              </div>
-              <div class="detail-card">
-                <h4>当前 12K 键位与速度</h4>
-                <div class="key-summary-row"><span>白键 (C D E F G A B):</span><code>{{ whiteBindingPreview }}</code></div>
-                <div class="key-summary-row"><span>黑键 (C# D# F# G# A#):</span><code>{{ blackBindingPreview }}</code></div>
-                <div class="key-summary-row">
-                  <span>音符下落到判定线用时:</span>
-                  <code>{{ settings.approachTimeMs }} ms (速度 {{ speedRating }})</code>
+                </div>
+                <div class="mini-bar">
+                  <div
+                    class="mini-fill"
+                    :style="{ width: `${Math.min(100, (speedRating / 36) * 100)}%`, background: '#ff66aa' }"
+                  />
                 </div>
               </div>
             </div>
-          </template>
-        </div>
+          </div>
+
+          <div class="panel-tabs">
+            <button :class="{ active: activeTab === 'details' }" @click="activeTab = 'details'">详情</button>
+            <button :class="{ active: activeTab === 'leaderboard' }" @click="activeTab = 'leaderboard'">排行榜</button>
+            <div class="tab-filters">
+              <span class="filter-chip">范围: 本地</span>
+              <span class="filter-chip" v-if="activeModLabels.length > 0">模组: {{ activeModLabels.join('+') }}</span>
+            </div>
+          </div>
+
+          <div class="tab-content">
+            <template v-if="activeTab === 'leaderboard'">
+              <div v-if="difficultyScores.length === 0" class="empty-ranks">
+                <p>当前难度暂无本地成绩记录</p>
+                <span>点击右下角启动按钮开始演奏，或开启「模组 → AutoPlay」预览演示。</span>
+              </div>
+              <div v-else class="rank-list">
+                <div v-for="(rec, idx) in difficultyScores" :key="rec.id" class="rank-row">
+                  <span class="rank-idx">#{{ idx + 1 }}</span>
+                  <div class="rank-avatar">{{ rec.playerName[0] }}</div>
+                  <div class="rank-player">
+                    <div class="p-name">{{ rec.playerName }}</div>
+                    <div class="p-sub">{{ rec.mods.length ? rec.mods.join(' · ') : 'Standard' }}</div>
+                  </div>
+                  <div class="rank-metric"><span>最大连击</span><strong>{{ rec.maxCombo }}x</strong></div>
+                  <div class="rank-metric"><span>准确率</span><strong>{{ rec.accuracy.toFixed(2) }}%</strong></div>
+                  <div class="rank-score">{{ rec.score.toLocaleString() }}</div>
+                  <div class="grade-badge" :class="`grade-${rec.grade}`">{{ rec.grade }}</div>
+                </div>
+              </div>
+
+              <div class="pb-wrap">
+                <div class="pb-heading">
+                  个人最佳 ({{ personalBestRank ?? '—' }} / {{ Math.max(difficultyScores.length, 1) }})
+                </div>
+                <div class="personal-best-bar">
+                  <template v-if="personalBest">
+                    <span class="pb-rank">#{{ personalBestRank }}</span>
+                    <div class="rank-avatar pb-avatar">{{ personalBest.playerName[0] }}</div>
+                    <div class="rank-player">
+                      <div class="p-name">{{ personalBest.playerName }}</div>
+                      <div class="p-sub">{{ personalBest.mods.length ? personalBest.mods.join(' · ') : 'Standard' }}</div>
+                    </div>
+                    <div class="rank-metric"><span>最大连击</span><strong>{{ personalBest.maxCombo }}x</strong></div>
+                    <div class="rank-metric"><span>准确率</span><strong>{{ personalBest.accuracy.toFixed(2) }}%</strong></div>
+                    <strong class="pb-score">{{ personalBest.score.toLocaleString() }}</strong>
+                    <span class="grade-badge" :class="`grade-${personalBest.grade}`">{{ personalBest.grade }}</span>
+                  </template>
+                  <template v-else>
+                    <span class="pb-none">暂无记录 — 等待首战刷新</span>
+                  </template>
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="details-box">
+                <div class="detail-card">
+                  <h4>谱面说明</h4>
+                  <p>{{ selectedSong.description || '12K 跨八度钢琴映射谱面：同音名归入同一按键轨道，击打保留原 MIDI 音高。' }}</p>
+                </div>
+                <div class="detail-card">
+                  <h4>当前 12K 键位与速度</h4>
+                  <div class="key-summary-row"><span>白键 (C D E F G A B):</span><code>{{ whiteBindingPreview }}</code></div>
+                  <div class="key-summary-row"><span>黑键 (C# D# F# G# A#):</span><code>{{ blackBindingPreview }}</code></div>
+                  <div class="key-summary-row">
+                    <span>音符下落到判定线用时:</span>
+                    <code>{{ settings.approachTimeMs }} ms (速度 {{ speedRating }})</code>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
       </section>
 
       <section class="right-panel">
         <div class="search-panel">
           <div class="search-box">
-            <input v-model="searchQuery" type="text" placeholder="搜索......" />
+            <input v-model="searchQuery" type="text" placeholder="搜索曲名 / 艺术家 / 难度......" />
             <Search :size="16" class="search-ico" />
           </div>
-          <div class="match-count">{{ filteredSongs.length }} 个匹配项</div>
+          <div class="match-count">
+            {{ filteredSongs.length }} 个匹配项
+            <span v-if="!libraryReady" class="loading-tag">· 内置曲库载入中…</span>
+            <span v-else-if="libraryError" class="error-tag">· {{ libraryError }}</span>
+          </div>
 
           <div class="star-filter-block">
             <span class="filter-lbl">难度星级</span>
@@ -455,15 +567,25 @@ function toggleMod(key: keyof ModState) {
           </div>
         </div>
 
-        <div class="song-carousel">
+        <div
+          ref="carouselEl"
+          class="song-carousel"
+          :style="{ '--sub-diff-inset': `${SONG_CAROUSEL_CONFIG.SUB_DIFF_INSET_PX}px` }"
+          @scroll.passive="scheduleCurveUpdate"
+        >
+          <div v-if="pagedSongs.length === 0" class="empty-ranks">
+            <p>没有符合筛选条件的曲目</p>
+            <span>尝试放宽星级筛选或清空搜索关键词。</span>
+          </div>
+
           <div
-            v-for="(song, idx) in filteredSongs"
+            v-for="song in pagedSongs"
             :key="song.id"
             class="song-card-wrap"
-            :style="{ '--curve-offset': `${Math.abs(idx - 1) * 10}px` }"
+            :data-selected="song.id === selectedSong?.id ? 'true' : 'false'"
           >
-            <button class="song-card" :class="{ selected: song.id === selectedSong.id }" @click="selectSongCard(song)">
-              <div class="card-bg" :style="{ backgroundImage: `url(${song.coverSvgDataUrl})` }" />
+            <button class="song-card" :class="{ selected: song.id === selectedSong?.id }" @click="selectSongCard(song)">
+              <div class="card-bg" :style="{ backgroundImage: `url(${ensureSongCover(song)})` }" />
               <div class="card-overlay" />
               <div class="card-content">
                 <div class="card-title">{{ song.title }}</div>
@@ -482,12 +604,12 @@ function toggleMod(key: keyof ModState) {
               </div>
             </button>
 
-            <div v-if="song.id === selectedSong.id" class="sub-diff-list">
+            <div v-if="song.id === selectedSong?.id" class="sub-diff-list">
               <button
                 v-for="diff in song.difficulties"
                 :key="diff.id"
                 class="sub-diff-card"
-                :class="{ active: diff.id === selectedDifficulty.id }"
+                :class="{ active: diff.id === selectedDifficulty?.id }"
                 @click="selectDiffCard(song, diff)"
               >
                 <span class="sub-grade" v-if="bestGradeByDiff.get(diff.id)">{{ bestGradeByDiff.get(diff.id) }}</span>
@@ -505,6 +627,16 @@ function toggleMod(key: keyof ModState) {
               </button>
             </div>
           </div>
+        </div>
+
+        <div class="pagination-bar" v-if="totalPages > 1">
+          <button class="page-btn" :disabled="page <= 1" @click="goPage(page - 1)">
+            <ChevronLeft :size="14" />
+          </button>
+          <span class="page-indicator">第 {{ page }} / {{ totalPages }} 页</span>
+          <button class="page-btn" :disabled="page >= totalPages" @click="goPage(page + 1)">
+            <ChevronRight :size="14" />
+          </button>
         </div>
       </section>
     </main>
@@ -566,7 +698,6 @@ function toggleMod(key: keyof ModState) {
     </div>
   </div>
 </template>
-
 <style scoped>
 .song-select-shell {
   position: relative;
@@ -751,6 +882,8 @@ function toggleMod(key: keyof ModState) {
 .search-box input { flex: 1; background: none; border: none; color: #fff; outline: none; font-size: 14px; order: 1; }
 .search-box input::placeholder { color: #94a3b8; }
 .match-count { font-size: 11px; color: #facc15; margin-top: -4px; padding-left: 2px; }
+.loading-tag { color: #7dd3fc; }
+.error-tag { color: #fda4af; }
 .star-filter-block { display: flex; flex-direction: column; gap: 4px; }
 .star-filter-row { display: flex; align-items: center; gap: 8px; font-size: 11px; background: rgba(255,255,255,0.06); border-radius: 8px; padding: 5px 8px; }
 .filter-lbl { color: #cbd5e1; font-size: 11px; }
@@ -775,17 +908,27 @@ function toggleMod(key: keyof ModState) {
 }
 .dropdown-row select { background: #0f172a; color: #fff; border: none; outline: none; font-size: 11px; border-radius: 4px; padding: 2px 4px; }
 .song-carousel {
-  flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 8px;
   padding-left: 16px; padding-right: 4px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
-.song-card-wrap { padding-left: var(--curve-offset, 0px); transition: padding-left 0.2s ease; }
+.song-card-wrap {
+  padding-left: var(--curve-offset, 0px);
+  transition: padding-left 0.1s ease-out;
+  min-width: 0;
+}
 .song-card {
   position: relative; width: 100%; text-align: left; border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14); overflow: hidden; padding: 12px 16px;
-  cursor: pointer; background: #111827; color: #fff; transition: transform 0.16s ease, border-color 0.16s ease;
+  cursor: pointer; background: #111827; color: #fff;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
-.song-card:hover { transform: translateX(-6px); border-color: rgba(255, 255, 255, 0.4); }
-.song-card.selected { transform: translateX(-12px); border-color: #fff; background: #f8fafc; color: #0f172a; }
+.song-card:hover { border-color: rgba(255, 255, 255, 0.42); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22); }
+.song-card.selected {
+  border-color: #fff; background: #f8fafc; color: #0f172a;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+}
 .song-card.selected::before {
   content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; z-index: 3;
   background: #a3e635; border-radius: 12px 0 0 12px;
@@ -808,8 +951,14 @@ function toggleMod(key: keyof ModState) {
 .mini-status.imported { background: #f472b6; color: #0f172a; }
 .diff-dots { display: flex; gap: 4px; }
 .diff-dot { width: 8px; height: 8px; border-radius: 50%; }
-.sub-diff-list { margin-top: 6px; margin-left: 16px; display: flex; flex-direction: column; gap: 5px; }
+.sub-diff-list {
+  margin-top: 6px;
+  margin-left: var(--sub-diff-inset, 28px);
+  margin-right: 0;
+  display: flex; flex-direction: column; gap: 5px;
+}
 .sub-diff-card {
+  width: 100%;
   display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(15, 23, 42, 0.9);
   color: #e2e8f0; text-align: left; cursor: pointer;
@@ -825,6 +974,20 @@ function toggleMod(key: keyof ModState) {
 .sub-name { font-size: 13px; font-weight: 800; }
 .sub-meta { display: flex; gap: 10px; font-size: 11px; opacity: 0.85; }
 .sub-diff-card.active .sub-star { color: #090d16 !important; font-weight: 800; }
+
+.pagination-bar {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 6px 12px; background: rgba(12, 16, 26, 0.86); border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+}
+.page-btn {
+  width: 30px; height: 30px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08); color: #fff;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.page-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.page-indicator { font-size: 12px; font-weight: 700; color: #e2e8f0; font-variant-numeric: tabular-nums; }
+
 .bottom-dock {
   position: fixed; left: 0; right: 0; bottom: 0; height: 54px; z-index: 20;
   background: rgba(10, 14, 22, 0.92); border-top: 1px solid rgba(255, 255, 255, 0.1);

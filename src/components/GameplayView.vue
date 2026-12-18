@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { Pause, Play, RotateCcw, ArrowLeft, Volume2 } from 'lucide-vue-next'
 import {
   AUDIO_CONFIG,
+  BACKGROUND_PLAYBACK_CONFIG,
   JUDGMENT_ACC_WEIGHT,
   JUDGMENT_COLORS,
   JUDGMENT_SCORE_WEIGHT,
@@ -36,6 +37,10 @@ interface RuntimeNote extends ChartNote {
   voiceKey?: string
 }
 
+interface RuntimeBackgroundNote extends ChartNote {
+  played: boolean
+}
+
 const props = defineProps<{
   song: SongItem
   difficulty: SongDifficulty
@@ -65,6 +70,7 @@ const judgmentCounts = reactive<Record<JudgmentType, number>>({
 })
 
 let runtimeNotes: RuntimeNote[] = []
+let backgroundNotes: RuntimeBackgroundNote[] = []
 let rafId: number | null = null
 let startPerfMs = 0
 let pausedAtMs = 0
@@ -159,6 +165,9 @@ function initRun() {
     holding: false,
     holdCompleted: false
   }))
+  backgroundNotes = (props.difficulty.backgroundNotes ?? [])
+    .map((n) => ({ ...n, played: false }))
+    .sort((a, b) => a.timeMs - b.timeMs)
   combo.value = 0
   maxCombo.value = 0
   lastJudgment.value = null
@@ -355,6 +364,22 @@ function tick(nowPerf: number) {
       }
     }
 
+    for (const bg of backgroundNotes) {
+      if (bg.played) continue
+      if (bg.timeMs > judgeTime + BACKGROUND_PLAYBACK_CONFIG.LOOKAHEAD_MS) break
+      bg.played = true
+      const delaySec = Math.max(0, (bg.timeMs - judgeTime) / 1000)
+      const playDur =
+        bg.durationMs > 0 ? bg.durationMs + 180 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+      audioEngine.playNotes(
+        bg.midiNotes,
+        bg.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE,
+        playDur,
+        `bg_${bg.id}`,
+        delaySec
+      )
+    }
+
     const layout = keyboardLayout.value
     const nextVisible: typeof visibleNotes.value = []
     for (const note of runtimeNotes) {
@@ -403,6 +428,10 @@ function togglePause() {
     isPaused.value = true
     audioEngine.stopAll()
     pressedLanes.fill(false)
+    const judgeTime = currentTimeMs.value - props.settings.audioOffsetMs
+    for (const bg of backgroundNotes) {
+      if (bg.timeMs > judgeTime) bg.played = false
+    }
   }
 }
 

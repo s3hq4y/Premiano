@@ -64,8 +64,9 @@ export const MIDI_IMPORT_CONFIG = {
   HOLD_NOTE_MIN_DURATION_MS: 320,
   LEAD_IN_MS: 1800,
   OUTRO_PAD_MS: 1400,
-  MIN_MIDI_NOTE: 21,
-  MAX_MIDI_NOTE: 108
+    MIN_MIDI_NOTE: 21,
+  MAX_MIDI_NOTE: 108,
+  MIN_TRACK_EVENTS: 8
 } as const
 
 export const AUDIO_CONFIG = {
@@ -87,6 +88,30 @@ export const AUDIO_CONFIG = {
   REVERB_WET_MIX: 0.22,
   PREWARM_BATCH_SIZE: 3,
   PREWARM_INTERVAL_MS: 16
+} as const
+
+export const BUILTIN_LIBRARY_CONFIG = {
+  MANIFEST_FILE: 'builtin_manifest.json',
+  SONG_PAGE_SIZE: 60,
+  COVER_CACHE_LIMIT: 600,
+  COVER_PALETTES: [
+    { primary: '#2563eb', secondary: '#ec4899' },
+    { primary: '#7c3aed', secondary: '#06b6d4' },
+    { primary: '#db2777', secondary: '#f59e0b' },
+    { primary: '#059669', secondary: '#38bdf8' }
+  ]
+} as const
+
+export const SONG_CAROUSEL_CONFIG = {
+  MAX_CURVE_INSET_PX: 64,
+  CURVE_DISTANCE_EXPONENT: 1.45,
+  SELECTED_INSET_REDUCTION_PX: 28,
+  SUB_DIFF_INSET_PX: 28
+} as const
+
+export const BACKGROUND_PLAYBACK_CONFIG = {
+  LOOKAHEAD_MS: 120,
+  VOLUME_SCALE: 0.72
 } as const
 
 export const STORAGE_KEYS = {

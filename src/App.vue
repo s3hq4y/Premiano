@@ -7,6 +7,11 @@ import SongSelectView from '@/components/SongSelectView.vue'
 import { PLAYER_PROFILE } from '@/config/gameConfig'
 import { getBuiltinSongs } from '@/data/builtinSongs'
 import { audioEngine } from '@/engine/audioEngine'
+import {
+  hydrateBuiltinSong,
+  isSongHydrated,
+  loadBuiltinLibrary
+} from '@/engine/builtinLibrary'
 import { parseMidiFileToSong } from '@/engine/midiImporter'
 import type { GameSettings, GameplayResult, ModState, ScoreRecord, SongItem } from '@/types/game'
 import {
@@ -20,6 +25,7 @@ import {
   saveScoreRecord,
   saveSettings
 } from '@/utils/storage'
+import { clearCoverCache } from '@/utils/coverGenerator'
 
 type ScreenMode = 'select' | 'playing' | 'result'
 
@@ -30,21 +36,23 @@ const toastMessage = ref<{ text: string; isError: boolean } | null>(null)
 
 const settings = ref<GameSettings>(loadSettings())
 const importedSongs = ref<SongItem[]>(loadImportedSongs())
+const builtinSongs = ref<SongItem[]>(getBuiltinSongs())
+const builtinLibraryReady = ref(false)
+const builtinLibraryError = ref<string | null>(null)
+
 const scores = ref<ScoreRecord[]>(loadScores())
 const playCounts = ref<Record<string, number>>(loadPlayCounts())
 const mods = ref<ModState>({ autoPlay: false, noFail: false, mirror: false })
 
-const builtinSongs = getBuiltinSongs()
-
 const allSongs = computed<SongItem[]>(() => {
-  return [...builtinSongs, ...importedSongs.value].map((s) => ({
+  return [...builtinSongs.value, ...importedSongs.value].map((s) => ({
     ...s,
     playCount: s.playCount + (playCounts.value[s.id] ?? 0)
   }))
 })
 
-const selectedSongId = ref<string>(builtinSongs[0].id)
-const selectedDifficultyId = ref<string>(builtinSongs[0].difficulties[0].id)
+const selectedSongId = ref<string>(builtinSongs.value[0].id)
+const selectedDifficultyId = ref<string>(builtinSongs.value[0].difficulties[0].id)
 const lastResult = ref<GameplayResult | null>(null)
 
 const activeSong = computed(() => {
@@ -52,10 +60,9 @@ const activeSong = computed(() => {
 })
 
 const activeDifficulty = computed(() => {
-  return (
-    activeSong.value.difficulties.find((d) => d.id === selectedDifficultyId.value) ??
-    activeSong.value.difficulties[0]
-  )
+  const song = activeSong.value
+  if (!song) return null
+  return song.difficulties.find((d) => d.id === selectedDifficultyId.value) ?? song.difficulties[0]
 })
 
 let toastTimer: number | null = null
@@ -67,13 +74,44 @@ function showToast(text: string, isError = false) {
   }, 4200)
 }
 
+const hydratingSongIds = new Set<string>()
+
+async function ensureBuiltinSongHydrated(song: SongItem): Promise<SongItem | null> {
+  if (song.sourceType !== 'builtin' || !song.builtinMidiFile || isSongHydrated(song)) {
+    return song
+  }
+  if (hydratingSongIds.has(song.id)) return null
+  hydratingSongIds.add(song.id)
+  showToast(`正在载入谱面: ${song.title} ...`)
+  try {
+    const hydrated = await hydrateBuiltinSong(song)
+    replaceSongInList(hydrated)
+    return hydrated
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '载入失败'
+    showToast(`谱面载入失败: ${msg}`, true)
+    return null
+  } finally {
+    hydratingSongIds.delete(song.id)
+  }
+}
+
 function handleSelectSong(songId: string, diffId?: string) {
-  selectedSongId.value = songId
   const found = allSongs.value.find((s) => s.id === songId)
-  if (found) {
-    selectedDifficultyId.value = diffId && found.difficulties.some((d) => d.id === diffId)
+  if (!found) return
+  selectedSongId.value = songId
+  selectedDifficultyId.value =
+    diffId && found.difficulties.some((d) => d.id === diffId)
       ? diffId
       : found.difficulties[0].id
+
+  if (found.sourceType === 'builtin' && found.builtinMidiFile && !isSongHydrated(found)) {
+    void ensureBuiltinSongHydrated(found).then((hydrated) => {
+      if (!hydrated || selectedSongId.value !== hydrated.id) return
+      if (!hydrated.difficulties.some((d) => d.id === selectedDifficultyId.value)) {
+        selectedDifficultyId.value = hydrated.difficulties[0]?.id ?? ''
+      }
+    })
   }
 }
 
@@ -119,28 +157,49 @@ function handleDeleteImportedSong(songId: string) {
   importedSongs.value = importedSongs.value.filter((s) => s.id !== songId)
   saveImportedSongs(importedSongs.value)
   if (selectedSongId.value === songId) {
-    selectedSongId.value = builtinSongs[0].id
-    selectedDifficultyId.value = builtinSongs[0].difficulties[0].id
+    const fallback = builtinSongs.value[0]
+    selectedSongId.value = fallback.id
+    selectedDifficultyId.value = fallback.difficulties[0].id
   }
   showToast('已移除导入曲目')
 }
 
 function handleClearAllData() {
   clearAllStoredData()
+  clearCoverCache()
   settings.value = loadSettings()
   importedSongs.value = []
   scores.value = []
   playCounts.value = {}
   mods.value = { autoPlay: false, noFail: false, mirror: false }
-  selectedSongId.value = builtinSongs[0].id
-  selectedDifficultyId.value = builtinSongs[0].difficulties[0].id
+  const fallback = builtinSongs.value[0]
+  selectedSongId.value = fallback.id
+  selectedDifficultyId.value = fallback.difficulties[0].id
   audioEngine.setMasterVolume(settings.value.masterVolume)
   showToast('已清空全部本地数据')
 }
 
-function startPlay() {
-  void audioEngine.unlock()
-  playCounts.value = incrementPlayCount(activeSong.value.id)
+function replaceSongInList(updated: SongItem) {
+  builtinSongs.value = builtinSongs.value.map((s) => (s.id === updated.id ? updated : s))
+}
+
+async function startPlay() {
+  const song = activeSong.value
+  if (!song) return
+
+  if (song.sourceType === 'builtin' && song.builtinMidiFile && !isSongHydrated(song)) {
+    const hydrated = await ensureBuiltinSongHydrated(song)
+    if (!hydrated) return
+    if (!hydrated.difficulties.some((d) => d.id === selectedDifficultyId.value)) {
+      selectedDifficultyId.value = hydrated.difficulties[0]?.id ?? ''
+    }
+    audioEngine.unlock()
+  } else {
+    void audioEngine.unlock()
+  }
+
+  if (!activeDifficulty.value) return
+  playCounts.value = incrementPlayCount(song.id)
   screen.value = 'playing'
 }
 
@@ -164,8 +223,36 @@ function handleFinishGameplay(result: GameplayResult) {
   screen.value = 'result'
 }
 
+async function loadFullBuiltinLibrary() {
+  try {
+    const library = await loadBuiltinLibrary()
+    const seen = new Set<string>()
+    const merged: SongItem[] = []
+    for (const s of [...getBuiltinSongs(), ...library]) {
+      if (seen.has(s.id)) continue
+      seen.add(s.id)
+      merged.push(s)
+    }
+    builtinSongs.value = merged
+    builtinLibraryReady.value = true
+
+    const stillExists = merged.find((s) => s.id === selectedSongId.value)
+    if (!stillExists) {
+      selectedSongId.value = merged[0].id
+      selectedDifficultyId.value = merged[0].difficulties[0].id
+    }
+    showToast(`曲库已就绪，共 ${merged.length} 首内置曲目`)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '未知错误'
+    builtinLibraryError.value = msg
+    builtinLibraryReady.value = true
+    showToast(`内置曲库加载失败: ${msg}`, true)
+  }
+}
+
 onMounted(() => {
   audioEngine.setMasterVolume(settings.value.masterVolume)
+  void loadFullBuiltinLibrary()
 })
 </script>
 
@@ -174,12 +261,14 @@ onMounted(() => {
     <SongSelectView
       v-if="screen === 'select'"
       :songs="allSongs"
-      :selected-song-id="activeSong.id"
-      :selected-difficulty-id="activeDifficulty.id"
+      :selected-song-id="selectedSongId"
+      :selected-difficulty-id="selectedDifficultyId"
       :settings="settings"
       :mods="mods"
       :scores="scores"
       :session-start-ms="sessionStartMs"
+      :library-ready="builtinLibraryReady"
+      :library-error="builtinLibraryError"
       @select-song="handleSelectSong"
       @start-play="startPlay"
       @open-settings="settingsOpen = true"
@@ -190,7 +279,7 @@ onMounted(() => {
     />
 
     <GameplayView
-      v-else-if="screen === 'playing'"
+      v-else-if="screen === 'playing' && activeDifficulty"
       :song="activeSong"
       :difficulty="activeDifficulty"
       :settings="settings"
@@ -240,6 +329,8 @@ onMounted(() => {
   font-weight: 800;
   font-size: 13px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  max-width: 70vw;
+  text-align: center;
 }
 
 .toast-banner.error {

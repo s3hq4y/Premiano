@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import fs from 'node:fs'
 import { Midi } from '@tonejs/midi'
 import { getBuiltinSongs } from '../src/data/builtinSongs'
-import { parseMidiFileToSong } from '../src/engine/midiImporter'
+import { parseMidiBufferToSong, parseMidiFileToSong } from '../src/engine/midiImporter'
 import { generateHallImpulseChannels, synthesizePianoNoteSamples } from '../src/engine/pianoSynth'
 import { getPianoKeyboardLayout } from '../src/utils/musicTheory'
 
@@ -101,5 +102,85 @@ describe('Premiano 12K core logic', () => {
       diffSum += Math.abs(left[i] - right[i])
     }
     expect(diffSum).toBeGreaterThan(10)
+  })
+})
+
+describe('Premiano 内置曲库 (极品钢琴全量导入)', () => {
+  test('builtin_manifest.json 索引了全部 4801 首曲目并含曲名/作者/星级', () => {
+    const manifestPath = new URL('../public/builtin_manifest.json', import.meta.url)
+    const entries = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Array<{
+      id: string
+      title: string
+      artist: string
+      bpm: number
+      star: number
+      durationSec: number
+      noteCount: number
+      file: string
+    }>
+
+    expect(entries.length).toBe(4801)
+    expect(new Set(entries.map((e) => e.id)).size).toBe(4801)
+
+    for (const sample of entries.slice(0, 50)) {
+      expect(sample.title.length).toBeGreaterThan(0)
+      expect(sample.artist.length).toBeGreaterThan(0)
+      expect(sample.bpm).toBeGreaterThanOrEqual(30)
+      expect(sample.bpm).toBeLessThanOrEqual(260)
+      expect(sample.star).toBeGreaterThanOrEqual(0)
+      expect(sample.noteCount).toBeGreaterThan(0)
+      expect(sample.file.endsWith('.mid')).toBe(true)
+    }
+
+    const named = entries.filter((e) => e.title.includes('命运交响曲'))
+    expect(named.length).toBeGreaterThan(0)
+    expect(named.some((e) => e.artist.includes('贝多芬'))).toBe(true)
+  })
+
+  test('导出的内置 MIDI 可被解析为 12K 谱面并保留真实音高', () => {
+    const manifestPath = new URL('../public/builtin_manifest.json', import.meta.url)
+    const entries = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Array<{
+      id: string
+      title: string
+      artist: string
+      star: number
+      file: string
+    }>
+
+    const sample = entries.find((e) => e.title.includes('卡农精简版')) ?? entries[0]
+    const midiPath = new URL(`../public/${sample.file}`, import.meta.url)
+    const buffer = fs.readFileSync(midiPath)
+    const arrayBuffer = buffer.buffer.slice(
+      buffer.byteOffset,
+      buffer.byteOffset + buffer.byteLength
+    ) as ArrayBuffer
+
+    const song = parseMidiBufferToSong(arrayBuffer, {
+      id: sample.id,
+      title: sample.title,
+      artist: sample.artist,
+      sourceType: 'builtin',
+      officialStar: sample.star
+    })
+
+    expect(song.title).toBe(sample.title)
+    expect(song.artist).toBe(sample.artist)
+    expect(song.sourceType).toBe('builtin')
+    expect(song.builtinMidiFile).toBeUndefined()
+    expect(song.difficulties.length).toBeGreaterThanOrEqual(1)
+
+    const notes = song.difficulties[song.difficulties.length - 1].notes
+    expect(notes.length).toBeGreaterThan(0)
+    const laneSet = new Set(notes.map((n) => n.lane))
+    expect(laneSet.size).toBeGreaterThan(1)
+    for (const n of notes) {
+      expect(n.lane).toBeGreaterThanOrEqual(0)
+      expect(n.lane).toBeLessThanOrEqual(11)
+      expect(n.midiNotes.length).toBeGreaterThan(0)
+      for (const midi of n.midiNotes) {
+        expect(midi).toBeGreaterThanOrEqual(21)
+        expect(midi).toBeLessThanOrEqual(108)
+      }
+    }
   })
 })

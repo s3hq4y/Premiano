@@ -25,6 +25,7 @@ export interface SongDifficulty {
   starRating: number
   od: number
   notes: ChartNote[]
+  backgroundNotes?: ChartNote[]
   tapCount: number
   holdCount: number
 }
@@ -42,6 +43,8 @@ export interface SongItem {
   coverSvgDataUrl: string
   accentColor: string
   description?: string
+  builtinMidiFile?: string
+  officialStar?: number
   difficulties: SongDifficulty[]
 }
 
