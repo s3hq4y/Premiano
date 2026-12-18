@@ -51,10 +51,10 @@
 
 ## 自动演奏
 
-- **AutoPlay / Cinema 模组**（`effectiveAuto`）：全部音符（含 `autoNotes`）按时间自动击打，记 MAX 并点亮轨道光效（`pressedLanes`），长条到点记第二次 MAX。
+- **AutoPlay / Cinema 模组**（`effectiveAuto`）：全部音符（含 `autoNotes`）按时间自动击打，记 MAX；与自动填充音一致，仅点亮键盘绿色光效 `autoFlashLanes`，**不点亮轨道光效**（`pressedLanes` 仅由玩家按键控制），长条到点记第二次 MAX。
 - **自动填充音**（`autoOnly && !effectiveAuto`）：
   - 到点时播放声音，力度 × `BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE`，`voiceKey` 前缀 `arp_`。
-  - 仅点亮键盘绿色光效 `autoFlashLanes[lane]`（140ms 后熄灭），**不点亮轨道光效**，**不调用 `recordJudgment`**。
+  - 仅点亮键盘绿色光效 `autoFlashLanes[lane]`（单点 140ms 后熄灭；长条持续到结束），**不点亮轨道光效**，**不调用 `recordJudgment`**。
   - 长条到点仅 `releaseVoice`，不记判定。
 - `visibleNotes` 跳过 `autoOnly`，因此自动音符不显示下落。
 

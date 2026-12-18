@@ -468,19 +468,24 @@ function tick(nowPerf: number) {
             playDur,
             `arp_${note.id}`
           )
-          window.setTimeout(() => {
-            autoFlashLanes[note.lane] = false
-          }, 140)
+          if (note.durationMs > 0) {
+            note.holding = true
+          } else {
+            window.setTimeout(() => {
+              autoFlashLanes[note.lane] = false
+            }, 140)
+          }
         }
         if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
           note.holding = false
           note.holdCompleted = true
+          autoFlashLanes[note.lane] = false
           if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
         }
       } else if (effectiveAuto.value) {
         if (!note.hit && judgeTime >= note.timeMs) {
           note.hit = true
-          pressedLanes[note.lane] = true
+          autoFlashLanes[note.lane] = true
           const playDur =
             note.audioDurationMs > 0
               ? note.audioDurationMs + 160
@@ -496,14 +501,14 @@ function tick(nowPerf: number) {
             note.holding = true
           } else {
             window.setTimeout(() => {
-              pressedLanes[note.lane] = false
-            }, 95)
+              autoFlashLanes[note.lane] = false
+            }, 140)
           }
         }
         if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
           note.holding = false
           note.holdCompleted = true
-          pressedLanes[note.lane] = false
+          autoFlashLanes[note.lane] = false
           if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
           recordJudgment('MAX', 0)
         }
@@ -1194,12 +1199,6 @@ onUnmounted(() => {
   background: linear-gradient(180deg, #9a3412 0%, #ea580c 25%, #fb923c 88%, #fed7aa 100%);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 18px rgba(251, 146, 60, 0.85);
   color: #fff;
-}
-
-.piano-black-key.auto {
-  background: linear-gradient(180deg, #14532d 0%, #16a34a 25%, #4ade80 88%, #bbf7d0 100%);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 20px rgba(74, 222, 128, 0.9);
-  color: #052e16;
 }
 
 .piano-black-key.auto {

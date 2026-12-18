@@ -1,12 +1,24 @@
 # 变更日志
 
-## 未发布 — 4K/7K 同列和弦合并
+按时间倒序记录主要功能演进。完整提交见 `git log`。
+
+## 未发布 — 自动演奏光效统一
+
+- AutoPlay / Cinema 全自动分支不再点亮轨道光效（`pressedLanes` 仅由玩家按键控制），改为与自动填充音一致的键盘绿色光效 `autoFlashLanes`。
+- 自动填充音长条在持续期间保持键盘绿光，到点后熄灭；单点仍 140ms 后熄灭。
+- 删除重复的 `.piano-black-key.auto` 规则。
+
+## 7f8e80f — 4K/7K 同列和弦合并
 
 - 修复 4K/7K 模式多个音高类压入同一列后未重新合并、导致一次按键只能命中其中一个其余判 MISS（观感上像自动演奏抢判定）的问题。
 - `chartModifier.ts` 新增 `mergeColumnChords(notes, chordWindowMs)`：同列和弦窗口内的音符合并为多音高音符，不修改源数据。
 - `buildRuntimeChart` 在非 12K 模式先执行 `mergeColumnChords` 再执行 `normalizeColumnOverlaps`。
 - 新增两项测试（19 项通过）。
-按时间倒序记录主要功能演进。完整提交见 `git log`。
+
+## 9f56dd6 — 文档系统
+
+- 新增 `docs/` 文档体系：架构、领域模型、配置、游玩引擎、模组、MIDI 导入、音频、UI、存储、测试、变更日志。
+- 根 README 同步标题、特性、项目结构与文档入口。
 
 ## 950db30 — 模式化难度重算与自动演奏视觉收尾
 

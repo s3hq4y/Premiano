@@ -59,5 +59,5 @@
 
 ## 自动演奏模组与自动填充音的差异
 
-- `autoPlay` / `cinema` 为**全自动**：所有音符（含 `autoOnly`）记 MAX、点亮轨道光效。
+- `autoPlay` / `cinema` 为**全自动**：所有音符（含 `autoOnly`）记 MAX，仅点亮键盘绿色光效，不点亮轨道光效。
 - 难度削减产生的 `autoOnly` 音符在非全自动时只发声并点亮**键盘绿色光效**，不记判定、不计入 `totalUnits`。
