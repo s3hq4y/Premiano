@@ -10,13 +10,14 @@ Premiano 是一款 12K 钢琴下落式音游：选歌页借鉴 osu!(lazer) 的�
 | [domain-model.md](./domain-model.md) | 领域类型、运行时数据结构、几何与解析接口 |
 | [configuration.md](./configuration.md) | 全部外置常量、判定与权重表、默认设置、存储键 |
 | [gameplay.md](./gameplay.md) | 谱面运行时管线、模式映射、判定与计分、长条、自动演奏、视觉 |
-| [mods.md](./mods.md) | 模组清单与效果、难度削减滑杆 |
+| [mods.md](./mods.md) | 模组清单、转换开关与自定义参数 |
 | [midi-import.md](./midi-import.md) | MIDI 解析管线、内置曲库懒加载、PM 转换脚本 |
 | [audio.md](./audio.md) | 钢琴音色合成器与音频引擎 |
 | [ui.md](./ui.md) | 各 Vue 组件的职责、props/emits 与交互 |
 | [storage.md](./storage.md) | localStorage 数据结构与读写规则 |
 | [testing.md](./testing.md) | 测试套件、常用命令与开发流程约定 |
 | [changelog.md](./changelog.md) | 提交历史与功能演进 |
+| [memory.md](./memory.md) | 项目维护记忆、UI 约定与验证流程 |
 
 ## 快速命令
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   ArrowLeft,
   Check,
@@ -25,6 +25,7 @@ import {
   Minus,
   RefreshCw
 } from 'lucide-vue-next'
+import AppRangeSlider from '@/components/AppRangeSlider.vue'
 import type { ModState } from '@/types/game'
 
 type BoolModKey = Exclude<keyof ModState, 'difficultyAdjustWindowScale' | 'chordLimit' | 'arpeggioAutoMs'>
@@ -43,6 +44,7 @@ interface ModDef {
   name: string
   desc: string
   icon: Component
+  badge?: string
 }
 
 interface ModCategory {
@@ -72,8 +74,8 @@ const categories: ModCategory[] = [
       { key: 'hardRock', name: 'Hard Rock', desc: '判定窗口收紧 25%。', icon: Flame },
       { key: 'suddenDeath', name: 'Sudden Death', desc: '一次 MISS 即失败。', icon: Skull },
       { key: 'perfect', name: 'Perfect', desc: '非 MAX 判定即失败。', icon: Sparkles },
-      { key: 'doubleTime', name: 'Double Time', desc: '曲速提升 50%。', icon: Zap },
-      { key: 'nightcore', name: 'Nightcore', desc: '曲速提升并上移音高。', icon: Rocket },
+      { key: 'doubleTime', name: 'Double Time', desc: '曲速提升 50%。', icon: Zap, badge: 'DT' },
+      { key: 'nightcore', name: 'Nightcore', desc: '曲速提升并上移音高。', icon: Rocket, badge: 'NC' },
       { key: 'fadeIn', name: 'Fade In', desc: '音符接近判定线时才显现。', icon: Waves },
       { key: 'hidden', name: 'Hidden', desc: '判定前隐藏音符。', icon: Eye },
       { key: 'cover', name: 'Cover', desc: '判定线附近覆盖遮挡。', icon: Layers },
@@ -96,7 +98,7 @@ const categories: ModCategory[] = [
     color: '#c4b5fd',
     mods: [
       { key: 'mirror', name: 'Mirror', desc: '左右翻转轨道。', icon: FlipHorizontal },
-      { key: 'difficultyAdjust', name: 'Difficulty Adjust', desc: '自定义判定窗口倍率。', icon: SlidersHorizontal },
+      { key: 'difficultyAdjust', name: 'Difficulty Adjust', desc: '自定义判定窗口倍率。', icon: SlidersHorizontal, badge: 'DA' },
       { key: 'holdOff', name: 'Hold Off', desc: '长条变单点，演奏效果不变。', icon: Minus }
     ]
   }
@@ -127,13 +129,37 @@ const activeCount = computed(() => {
     'difficultyAdjust'
   ]
   const boolCount = keys.reduce((n, key) => n + (props.mods[key] ? 1 : 0), 0)
-  const tweakCount =
-    (props.mods.chordLimit !== -1 ? 1 : 0) + (props.mods.arpeggioAutoMs !== 100 ? 1 : 0)
-  return boolCount + tweakCount
+  // These two conversion cards are real switches too. Their existing numeric
+  // values use 0 as off, so the count stays accurate without adding new state.
+  const conversionCount =
+    (props.mods.chordLimit !== 0 ? 1 : 0) + (props.mods.arpeggioAutoMs > 0 ? 1 : 0)
+  return boolCount + conversionCount
+})
+
+const isChordReductionOn = computed(() => props.mods.chordLimit !== 0)
+const isArpeggioOn = computed(() => props.mods.arpeggioAutoMs > 0)
+const hasCustomControls = computed(() =>
+  Boolean(props.mods.difficultyAdjust || isChordReductionOn.value || isArpeggioOn.value)
+)
+
+// Keep the last useful value while a conversion card is switched off. This
+// avoids losing a custom setting merely because the user toggled the card.
+const lastChordLimit = ref(props.mods.chordLimit === 0 ? -1 : props.mods.chordLimit)
+const lastArpeggioAutoMs = ref(props.mods.arpeggioAutoMs <= 0 ? 100 : props.mods.arpeggioAutoMs)
+
+watch(() => props.mods.chordLimit, (value) => {
+  if (value !== 0) lastChordLimit.value = value
+})
+watch(() => props.mods.arpeggioAutoMs, (value) => {
+  if (value > 0) lastArpeggioAutoMs.value = value
 })
 
 function isOn(def: ModDef): boolean {
   return Boolean(props.mods[def.key])
+}
+
+function updateMods(patch: Partial<ModState>) {
+  emit('update:mods', { ...props.mods, ...patch })
 }
 
 function toggle(def: ModDef) {
@@ -146,19 +172,40 @@ function toggle(def: ModDef) {
   emit('update:mods', next)
 }
 
-function setWindowScale(e: Event) {
-  const value = Number((e.target as HTMLInputElement).value)
-  emit('update:mods', { ...props.mods, difficultyAdjustWindowScale: value })
+function toggleChordReduction() {
+  const value = isChordReductionOn.value
+    ? 0
+    : (lastChordLimit.value === 0 ? -1 : lastChordLimit.value)
+  updateMods({ chordLimit: value })
 }
 
-function setChordLimit(e: Event) {
-  const value = Number((e.target as HTMLInputElement).value)
-  emit('update:mods', { ...props.mods, chordLimit: value })
+function toggleArpeggio() {
+  const value = isArpeggioOn.value
+    ? 0
+    : (lastArpeggioAutoMs.value <= 0 ? 100 : lastArpeggioAutoMs.value)
+  updateMods({ arpeggioAutoMs: value })
 }
 
-function setArpeggioAutoMs(e: Event) {
-  const value = Number((e.target as HTMLInputElement).value)
-  emit('update:mods', { ...props.mods, arpeggioAutoMs: value })
+function setWindowScale(value: number) {
+  updateMods({ difficultyAdjustWindowScale: value })
+}
+
+function setChordLimit(value: number) {
+  updateMods({ chordLimit: value })
+}
+
+function setArpeggioAutoMs(value: number) {
+  updateMods({ arpeggioAutoMs: value })
+}
+
+function chordLimitLabel(value: number): string {
+  if (value === -1) return '按模式默认'
+  if (value === 0) return '不限 / 关闭'
+  return `${value} 押`
+}
+
+function arpeggioLabel(value: number): string {
+  return value <= 0 ? '关闭' : `${value} ms`
 }
 
 function resetAll() {
@@ -205,7 +252,7 @@ function resetAll() {
         <span class="mod-count">已启用 {{ activeCount }}</span>
         <button class="reset-btn" @click="resetAll">
           <RefreshCw :size="14" />
-          <span>清空</span>
+          <span>重置</span>
         </button>
       </div>
     </header>
@@ -231,46 +278,128 @@ function resetAll() {
           >
             <span class="mod-icon"><component :is="def.icon" :size="18" /></span>
             <span class="mod-text">
-              <span class="mod-name">{{ def.name }}</span>
+              <span class="mod-name">
+                {{ def.name }}
+                <span v-if="def.badge" class="mod-badge">{{ def.badge }}</span>
+              </span>
               <span class="mod-desc">{{ def.desc }}</span>
             </span>
             <span v-if="isOn(def)" class="mod-check"><Check :size="14" /></span>
           </button>
 
-          <div v-if="cat.title === '转换'" class="diff-adjust-control" :class="{ disabled: !mods.difficultyAdjust }">
-            <span>窗口倍率 {{ mods.difficultyAdjustWindowScale.toFixed(2) }}x</span>
-            <input
-              type="range"
-              min="0.4"
-              max="1.6"
-              step="0.05"
-              :value="mods.difficultyAdjustWindowScale"
-              :disabled="!mods.difficultyAdjust"
-              @input="setWindowScale"
+          <template v-if="cat.title === '转换'">
+            <button
+              class="mod-card conversion-card"
+              :class="{ on: isChordReductionOn }"
+              @click="toggleChordReduction"
+            >
+              <span class="mod-icon"><Layers :size="18" /></span>
+              <span class="mod-text">
+                <span class="mod-name">Chord Reduction <span class="mod-badge">CP</span></span>
+                <span class="mod-desc">多压上限；超限和弦转为自动演奏。</span>
+              </span>
+              <span v-if="isChordReductionOn" class="mod-check"><Check :size="14" /></span>
+            </button>
+            <button
+              class="mod-card conversion-card"
+              :class="{ on: isArpeggioOn }"
+              @click="toggleArpeggio"
+            >
+              <span class="mod-icon"><Timer :size="18" /></span>
+              <span class="mod-text">
+                <span class="mod-name">Auto Arpeggio <span class="mod-badge">AR</span></span>
+                <span class="mod-desc">短间隔自动演奏；参数在自定义中调整。</span>
+              </span>
+              <span v-if="isArpeggioOn" class="mod-check"><Check :size="14" /></span>
+            </button>
+          </template>
+        </div>
+      </section>
+
+      <section class="mods-column custom-column" style="--cat-color: #a3e635">
+        <div class="cat-head custom-head">
+          <div>
+            <div class="cat-title">自定义</div>
+            <div class="cat-sub">CUSTOM PARAMETERS</div>
+          </div>
+          <SlidersHorizontal :size="19" />
+        </div>
+        <div class="cat-body custom-body">
+          <p class="custom-hint">已启用模组的参数会显示在这里</p>
+          <div v-if="!hasCustomControls" class="custom-empty">
+            <SlidersHorizontal :size="22" />
+            <span>在左侧开启可调模组后，参数会显示在这里。</span>
+          </div>
+
+          <div v-if="mods.difficultyAdjust" class="custom-control">
+            <div class="custom-control-head">
+              <div class="custom-control-title">
+                <span class="custom-badge">DA</span>
+                <div>
+                  <strong>Difficulty Adjust</strong>
+                  <span>判定窗口倍率</span>
+                </div>
+              </div>
+              <span class="custom-value-pill">{{ mods.difficultyAdjustWindowScale.toFixed(2) }}×</span>
+            </div>
+            <AppRangeSlider
+              :model-value="mods.difficultyAdjustWindowScale"
+              :min="0.4"
+              :max="1.6"
+              :step="0.05"
+              accent="#a3e635"
+              aria-label="Difficulty Adjust 窗口倍率"
+              min-label="0.40×"
+              max-label="1.60×"
+              @update:model-value="setWindowScale"
             />
           </div>
 
-          <div v-if="cat.title === '难度削减'" class="diff-adjust-control">
-            <span>多押上限：{{ mods.chordLimit === -1 ? '按模式默认' : mods.chordLimit === 0 ? '不限' : `${mods.chordLimit} 押` }}</span>
-            <input
-              type="range"
-              min="-1"
-              max="4"
-              step="1"
-              :value="mods.chordLimit"
-              @input="setChordLimit"
+          <div v-if="isChordReductionOn" class="custom-control">
+            <div class="custom-control-head">
+              <div class="custom-control-title">
+                <span class="custom-badge">CP</span>
+                <div>
+                  <strong>Chord Reduction</strong>
+                  <span>多压上限</span>
+                </div>
+              </div>
+              <span class="custom-value-pill">{{ chordLimitLabel(mods.chordLimit) }}</span>
+            </div>
+            <AppRangeSlider
+              :model-value="mods.chordLimit"
+              :min="-1"
+              :max="4"
+              :step="1"
+              accent="#a3e635"
+              aria-label="多压上限"
+              min-label="-1 模式默认"
+              max-label="4 押"
+              @update:model-value="setChordLimit"
             />
           </div>
 
-          <div v-if="cat.title === '难度削减'" class="diff-adjust-control">
-            <span>短间隔自动演奏：{{ mods.arpeggioAutoMs <= 0 ? '关闭' : `${mods.arpeggioAutoMs}ms` }}</span>
-            <input
-              type="range"
-              min="0"
-              max="300"
-              step="10"
-              :value="mods.arpeggioAutoMs"
-              @input="setArpeggioAutoMs"
+          <div v-if="isArpeggioOn" class="custom-control">
+            <div class="custom-control-head">
+              <div class="custom-control-title">
+                <span class="custom-badge">AR</span>
+                <div>
+                  <strong>Auto Arpeggio</strong>
+                  <span>短间隔自动演奏</span>
+                </div>
+              </div>
+              <span class="custom-value-pill">{{ arpeggioLabel(mods.arpeggioAutoMs) }}</span>
+            </div>
+            <AppRangeSlider
+              :model-value="mods.arpeggioAutoMs"
+              :min="0"
+              :max="300"
+              :step="10"
+              accent="#a3e635"
+              aria-label="短间隔自动演奏阈值"
+              min-label="关闭"
+              max-label="300 ms"
+              @update:model-value="setArpeggioAutoMs"
             />
           </div>
         </div>
@@ -278,7 +407,7 @@ function resetAll() {
     </div>
 
     <footer class="mods-footer">
-      <span>速度类模组互斥：Half Time / Daycore / Double Time / Nightcore 四选一</span>
+      <span>参数集中在「自定义」；多压与间隔在「转换」中开关 · 速度类模组四选一</span>
       <button class="done-btn" @click="emit('close')">完成</button>
     </footer>
   </div>
@@ -363,7 +492,7 @@ function resetAll() {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(240px, 1fr));
+  grid-template-columns: repeat(4, minmax(220px, 1fr)) minmax(260px, 1.15fr);
   gap: 14px;
   padding: 16px 20px;
   overflow-x: auto;
@@ -378,7 +507,7 @@ function resetAll() {
   overflow: hidden;
 }
 .cat-head {
-  padding: 8px 12px;
+  padding: 9px 12px;
   background: var(--cat-color);
   color: #0b1020;
 }
@@ -442,6 +571,9 @@ function resetAll() {
   flex: 1;
 }
 .mod-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   font-weight: 800;
   white-space: nowrap;
@@ -453,26 +585,122 @@ function resetAll() {
   color: #94a3b8;
   line-height: 1.3;
 }
+.mod-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 25px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--cat-color);
+  color: #0b1020;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+}
 .mod-check {
   color: var(--cat-color);
   flex-shrink: 0;
 }
-.diff-adjust-control {
+.conversion-card.on {
+  background: rgba(196, 181, 253, 0.13);
+}
+.custom-column {
+  border-color: rgba(163, 230, 53, 0.35);
+  background: linear-gradient(180deg, rgba(30, 41, 22, 0.92), rgba(12, 16, 26, 0.94));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.2);
+}
+.custom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(135deg, #a3e635, #86efac);
+  color: #102010;
+}
+.custom-body {
+  gap: 10px;
+  padding: 12px;
+}
+.custom-hint {
+  margin: 0;
+  color: #a3e635;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.custom-empty {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 11px;
-  color: #cbd5e1;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 160px;
+  padding: 20px;
+  border: 1px dashed rgba(163, 230, 53, 0.28);
+  border-radius: 12px;
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
 }
-.diff-adjust-control.disabled {
-  opacity: 0.45;
+.custom-control {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid rgba(163, 230, 53, 0.18);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
 }
-.diff-adjust-control input {
-  width: 100%;
+.custom-control-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.custom-control-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.custom-control-title > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.custom-control-title strong {
+  color: #f1f5f9;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.custom-control-title span:not(.custom-badge) {
+  color: #94a3b8;
+  font-size: 10px;
+}
+.custom-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 29px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #a3e635;
+  color: #102010;
+  font-size: 10px;
+  font-weight: 900;
+}
+.custom-value-pill {
+  flex-shrink: 0;
+  max-width: 105px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(163, 230, 53, 0.13);
+  color: #bef264;
+  font-size: 10px;
+  font-weight: 800;
+  text-align: right;
 }
 .mods-footer {
   position: relative;
@@ -481,12 +709,14 @@ function resetAll() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(8, 11, 18, 0.9);
   font-size: 12px;
   color: #94a3b8;
 }
 .done-btn {
+  flex-shrink: 0;
   padding: 8px 22px;
   border-radius: 10px;
   border: 1px solid #f472b6;
@@ -495,5 +725,21 @@ function resetAll() {
   font-size: 13px;
   font-weight: 800;
   cursor: pointer;
+}
+@media (max-width: 900px) {
+  .mods-header {
+    padding: 0 12px;
+  }
+  .mods-title {
+    display: none;
+  }
+  .mods-columns {
+    grid-template-columns: repeat(4, minmax(210px, 1fr)) minmax(250px, 1fr);
+    padding: 12px;
+  }
+  .mods-footer {
+    padding: 10px 12px;
+    font-size: 10px;
+  }
 }
 </style>

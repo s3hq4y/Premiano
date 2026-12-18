@@ -45,7 +45,8 @@ Premiano/
 │   └── components/
 │       ├── SongSelectView.vue  # 选歌大厅
 │       ├── GameplayView.vue    # 游玩引擎
-│       ├── ModSelectView.vue   # 模组选择
+│       ├── ModSelectView.vue   # 模组分类、转换开关与自定义参数
+│       ├── AppRangeSlider.vue  # 统一滑杆组件
 │       ├── SettingsModal.vue   # 设置与改键
 │       └── ResultView.vue      # 结算
 └── tests/premiano.test.ts      # Bun 单元测试

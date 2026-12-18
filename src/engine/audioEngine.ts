@@ -1,5 +1,5 @@
 import { AUDIO_CONFIG, MIDI_IMPORT_CONFIG } from '@/config/gameConfig'
-import { generateHallImpulseChannels, synthesizePianoNoteSamples } from '@/engine/pianoSynth'
+import { generateHallImpulseChannels } from '@/engine/pianoSynth'
 import { midiToFrequency } from '@/utils/musicTheory'
 
 interface ActiveVoice {
@@ -14,6 +14,17 @@ interface VoiceNoteNodes {
   isDamperless: boolean
 }
 
+interface SynthResponse {
+  id: number
+  samples?: ArrayBuffer
+  error?: string
+}
+
+interface PendingSynthRequest {
+  resolve: (samples: Float32Array) => void
+  reject: (reason?: unknown) => void
+}
+
 class PianoAudioEngine {
   private ctx: AudioContext | null = null
   private soundboardInput: AudioNode | null = null
@@ -25,8 +36,11 @@ class PianoAudioEngine {
 
   private activeVoices = new Map<string, ActiveVoice>()
   private bufferCache = new Map<number, AudioBuffer>()
-  private pcmCache = new Map<number, { sampleRate: number; samples: Float32Array }>()
-  private prewarmTimer: number | null = null
+  private bufferPromises = new Map<number, Promise<AudioBuffer>>()
+  private synthWorker: Worker | null = null
+  private synthRequestId = 0
+  private pendingSynthRequests = new Map<number, PendingSynthRequest>()
+  private prewarmGeneration = 0
 
   private masterVolume = 0.78
   private voiceCounter = 0
@@ -114,68 +128,111 @@ class PianoAudioEngine {
     )
   }
 
-  private getOrCreateAudioBuffer(ctx: AudioContext, midiNote: number): AudioBuffer {
+  private ensureSynthWorker(): Worker {
+    if (this.synthWorker) return this.synthWorker
+
+    const worker = new Worker(new URL('./audioSynthWorker.ts', import.meta.url), {
+      type: 'module'
+    })
+    worker.onmessage = (event: MessageEvent<SynthResponse>) => {
+      const data = event.data
+      const pending = this.pendingSynthRequests.get(data.id)
+      if (!pending) return
+      this.pendingSynthRequests.delete(data.id)
+      if (data.error || !data.samples) {
+        pending.reject(new Error(data.error || 'Audio synthesis failed'))
+      } else {
+        pending.resolve(new Float32Array(data.samples))
+      }
+    }
+    worker.onerror = (event) => {
+      const error = new Error(event.message || 'Audio synthesis worker failed')
+      for (const pending of this.pendingSynthRequests.values()) pending.reject(error)
+      this.pendingSynthRequests.clear()
+      worker.terminate()
+      if (this.synthWorker === worker) this.synthWorker = null
+    }
+    this.synthWorker = worker
+    return worker
+  }
+
+  private requestSynthSamples(midi: number, sampleRate: number): Promise<Float32Array> {
+    let worker: Worker
+    try {
+      worker = this.ensureSynthWorker()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+
+    return new Promise<Float32Array>((resolve, reject) => {
+      const id = ++this.synthRequestId
+      this.pendingSynthRequests.set(id, { resolve, reject })
+      try {
+        worker.postMessage({ id, midi, sampleRate })
+      } catch (error) {
+        this.pendingSynthRequests.delete(id)
+        reject(error)
+      }
+    })
+  }
+
+  private async getOrCreateAudioBuffer(
+    ctx: AudioContext,
+    midiNote: number
+  ): Promise<AudioBuffer> {
     const midi = this.clampMidi(midiNote)
     const cached = this.bufferCache.get(midi)
-    if (cached && cached.sampleRate === ctx.sampleRate) {
-      return cached
-    }
+    if (cached && cached.sampleRate === ctx.sampleRate) return cached
 
-    const precomputed = this.pcmCache.get(midi)
-    let samples: Float32Array
-    if (precomputed && precomputed.sampleRate === ctx.sampleRate) {
-      samples = precomputed.samples
-      this.pcmCache.delete(midi)
-    } else {
-      samples = synthesizePianoNoteSamples(midi, ctx.sampleRate)
-    }
+    // Coalesce simultaneous requests for the same pitch (chords and prewarm often overlap).
+    const pending = this.bufferPromises.get(midi)
+    if (pending) return pending
 
-    const audioBuffer = ctx.createBuffer(1, samples.length, ctx.sampleRate)
-    audioBuffer.copyToChannel(new Float32Array(samples), 0)
-    this.bufferCache.set(midi, audioBuffer)
-    return audioBuffer
+    const promise = this.requestSynthSamples(midi, ctx.sampleRate)
+      .then((samples) => {
+        const audioBuffer = ctx.createBuffer(1, samples.length, ctx.sampleRate)
+        audioBuffer.copyToChannel(new Float32Array(samples), 0)
+        this.bufferCache.set(midi, audioBuffer)
+        this.bufferPromises.delete(midi)
+        return audioBuffer
+      })
+      .catch((error) => {
+        this.bufferPromises.delete(midi)
+        throw error
+      })
+    this.bufferPromises.set(midi, promise)
+    return promise
   }
 
   public prewarmNotes(midiNotes: number[]): void {
     this.cancelPrewarm()
-
+    const generation = this.prewarmGeneration
     const uniqueMidis = Array.from(new Set(midiNotes.map((m) => this.clampMidi(m)))).filter(
       (midi) => !this.bufferCache.has(midi)
     )
     if (uniqueMidis.length === 0) return
 
-    let cursor = 0
-    const processBatch = () => {
-      this.prewarmTimer = null
-      const end = Math.min(uniqueMidis.length, cursor + AUDIO_CONFIG.PREWARM_BATCH_SIZE)
-
-      for (let i = cursor; i < end; i++) {
-        const midi = uniqueMidis[i]
-        if (this.ctx) {
-          this.getOrCreateAudioBuffer(this.ctx, midi)
-        } else if (!this.pcmCache.has(midi)) {
-          const sampleRate = AUDIO_CONFIG.DEFAULT_SAMPLE_RATE
-          this.pcmCache.set(midi, {
-            sampleRate,
-            samples: synthesizePianoNoteSamples(midi, sampleRate)
-          })
+    // The worker does the expensive PCM work. Yield between requests so this loop
+    // never becomes a long main-thread task, even for a large imported chart.
+    void (async () => {
+      const ctx = this.ensureContext()
+      for (const midi of uniqueMidis) {
+        if (generation !== this.prewarmGeneration) return
+        try {
+          await this.getOrCreateAudioBuffer(ctx, midi)
+        } catch {
+          // A later on-demand request can retry a failed buffer.
         }
+        if (generation !== this.prewarmGeneration) return
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, AUDIO_CONFIG.PREWARM_INTERVAL_MS)
+        })
       }
-
-      cursor = end
-      if (cursor < uniqueMidis.length) {
-        this.prewarmTimer = window.setTimeout(processBatch, AUDIO_CONFIG.PREWARM_INTERVAL_MS)
-      }
-    }
-
-    this.prewarmTimer = window.setTimeout(processBatch, 0)
+    })().catch(() => undefined)
   }
 
   public cancelPrewarm(): void {
-    if (this.prewarmTimer !== null) {
-      window.clearTimeout(this.prewarmTimer)
-      this.prewarmTimer = null
-    }
+    this.prewarmGeneration += 1
   }
 
   public async unlock(): Promise<void> {
@@ -205,12 +262,13 @@ class PianoAudioEngine {
     delaySec = 0
   ): string {
     const ctx = this.ensureContext()
-    if (!this.soundboardInput || midiNotes.length === 0) return ''
+    const soundboardInput = this.soundboardInput
+    if (!soundboardInput || midiNotes.length === 0) return ''
 
     const key = voiceKey ?? `v_${++this.voiceCounter}`
-    if (voiceKey && this.activeVoices.has(voiceKey)) {
-      this.activeVoices.get(voiceKey)?.stop(true)
-      this.activeVoices.delete(voiceKey)
+    if (voiceKey && this.activeVoices.has(key)) {
+      this.activeVoices.get(key)?.stop(true)
+      this.activeVoices.delete(key)
     }
 
     if (this.activeVoices.size >= AUDIO_CONFIG.MAX_POLYPHONY) {
@@ -221,147 +279,173 @@ class PianoAudioEngine {
       }
     }
 
-    const now = ctx.currentTime
-    const startTime = now + Math.max(0, delaySec)
+    const startTime = ctx.currentTime + Math.max(0, delaySec)
     const clampedVel = Math.max(0.12, Math.min(1, velocity))
     const noteCountFactor = 1 / Math.sqrt(Math.max(1, midiNotes.length))
     const holdSec = Math.max(0.18, durationMs / 1000)
     const targetGain = 0.78 * clampedVel * noteCountFactor
 
-    const voiceGroupGain = ctx.createGain()
-    voiceGroupGain.gain.setValueAtTime(0.0001, startTime)
-    voiceGroupGain.gain.linearRampToValueAtTime(targetGain, startTime + 0.003)
-    voiceGroupGain.connect(this.soundboardInput)
-
-    const noteNodes: VoiceNoteNodes[] = []
-    let maxBufferDuration = 0
-    let allDamperless = true
-
-    for (const rawMidi of midiNotes) {
-      const midi = this.clampMidi(rawMidi)
-      const buffer = this.getOrCreateAudioBuffer(ctx, midi)
-      maxBufferDuration = Math.max(maxBufferDuration, buffer.duration)
-
-      const freq = midiToFrequency(midi)
-      const register =
-        (midi - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE) /
-        (MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE)
-
-      const isDamperless = midi >= AUDIO_CONFIG.HIGH_NOTE_DAMPERLESS_MIDI
-      if (!isDamperless) {
-        allDamperless = false
+    // Register a lightweight voice immediately. If a buffer is still being
+    // synthesized, stop()/releaseVoice() can cancel it without blocking the UI.
+    let cancelled = false
+    let stopVoice: ((immediate?: boolean) => void) | null = null
+    let autoTimer: number | null = null
+    const voice: ActiveVoice = {
+      stop: (immediate = false) => {
+        cancelled = true
+        if (autoTimer !== null) {
+          window.clearTimeout(autoTimer)
+          autoTimer = null
+        }
+        if (this.activeVoices.get(key) === voice) this.activeVoices.delete(key)
+        stopVoice?.(immediate)
       }
-
-      // Dynamic velocity-to-brightness lowpass filter
-      const minCutoff = Math.max(700, freq * 2.1)
-      const maxCutoff = Math.min(13500, Math.max(2200, freq * 12))
-      const startCutoff = minCutoff + (maxCutoff - minCutoff) * Math.pow(clampedVel, 1.35)
-      const sustainCutoff = Math.max(minCutoff * 0.85, startCutoff * 0.48)
-
-      const filter = ctx.createBiquadFilter()
-      filter.type = 'lowpass'
-      filter.Q.value = 0.65
-      filter.frequency.setValueAtTime(startCutoff, startTime)
-      filter.frequency.exponentialRampToValueAtTime(
-        sustainCutoff,
-        startTime + Math.min(1.15, Math.max(0.15, holdSec * 0.85))
-      )
-
-      let panner: StereoPannerNode | null = null
-      if (typeof ctx.createStereoPanner === 'function') {
-        panner = ctx.createStereoPanner()
-        panner.pan.value = (register * 2 - 1) * AUDIO_CONFIG.STEREO_SPREAD
-      }
-
-      const source = ctx.createBufferSource()
-      source.buffer = buffer
-
-      source.connect(filter)
-      if (panner) {
-        filter.connect(panner)
-        panner.connect(voiceGroupGain)
-      } else {
-        filter.connect(voiceGroupGain)
-      }
-
-      source.start(startTime)
-
-      noteNodes.push({
-        source,
-        filter,
-        panner,
-        damperCutoffFloor: Math.max(380, freq * 1.65),
-        isDamperless
-      })
     }
+    this.activeVoices.set(key, voice)
 
-    let stopped = false
-    const cleanup = (immediate: boolean) => {
-      if (stopped) return
-      stopped = true
-      const t = ctx.currentTime
-      const releaseSec = immediate
-        ? AUDIO_CONFIG.RETRIGGER_FADE_SEC
-        : allDamperless
-          ? AUDIO_CONFIG.HIGH_NOTE_RELEASE_SEC
-          : AUDIO_CONFIG.RELEASE_SEC
-
+    const start = async () => {
       try {
-        voiceGroupGain.gain.cancelScheduledValues(t)
-        const currentVal = Math.max(0.0001, voiceGroupGain.gain.value)
-        voiceGroupGain.gain.setValueAtTime(currentVal, t)
-        voiceGroupGain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec)
+        const buffers = await Promise.all(
+          midiNotes.map((rawMidi) => this.getOrCreateAudioBuffer(ctx, rawMidi))
+        )
+        if (cancelled || this.activeVoices.get(key) !== voice) return
 
-        // Felt damper closing attenuates high harmonics faster than fundamental
-        if (!immediate) {
+        const voiceGroupGain = ctx.createGain()
+        voiceGroupGain.gain.setValueAtTime(0.0001, startTime)
+        voiceGroupGain.gain.linearRampToValueAtTime(targetGain, startTime + 0.003)
+        voiceGroupGain.connect(soundboardInput)
+
+        const noteNodes: VoiceNoteNodes[] = []
+        let maxBufferDuration = 0
+        let allDamperless = true
+
+        for (let index = 0; index < midiNotes.length; index++) {
+          const midi = this.clampMidi(midiNotes[index])
+          const buffer = buffers[index]
+          maxBufferDuration = Math.max(maxBufferDuration, buffer.duration)
+
+          const freq = midiToFrequency(midi)
+          const register =
+            (midi - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE) /
+            (MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE)
+
+          const isDamperless = midi >= AUDIO_CONFIG.HIGH_NOTE_DAMPERLESS_MIDI
+          if (!isDamperless) allDamperless = false
+
+          // Dynamic velocity-to-brightness lowpass filter
+          const minCutoff = Math.max(700, freq * 2.1)
+          const maxCutoff = Math.min(13500, Math.max(2200, freq * 12))
+          const startCutoff = minCutoff + (maxCutoff - minCutoff) * Math.pow(clampedVel, 1.35)
+          const sustainCutoff = Math.max(minCutoff * 0.85, startCutoff * 0.48)
+
+          const filter = ctx.createBiquadFilter()
+          filter.type = 'lowpass'
+          filter.Q.value = 0.65
+          filter.frequency.setValueAtTime(startCutoff, startTime)
+          filter.frequency.exponentialRampToValueAtTime(
+            sustainCutoff,
+            startTime + Math.min(1.15, Math.max(0.15, holdSec * 0.85))
+          )
+
+          let panner: StereoPannerNode | null = null
+          if (typeof ctx.createStereoPanner === 'function') {
+            panner = ctx.createStereoPanner()
+            panner.pan.value = (register * 2 - 1) * AUDIO_CONFIG.STEREO_SPREAD
+          }
+
+          const source = ctx.createBufferSource()
+          source.buffer = buffer
+          source.connect(filter)
+          if (panner) {
+            filter.connect(panner)
+            panner.connect(voiceGroupGain)
+          } else {
+            filter.connect(voiceGroupGain)
+          }
+          source.start(startTime)
+
+          noteNodes.push({
+            source,
+            filter,
+            panner,
+            damperCutoffFloor: Math.max(380, freq * 1.65),
+            isDamperless
+          })
+        }
+
+        let stopped = false
+        const cleanup = (immediate = false) => {
+          if (stopped) return
+          stopped = true
+          const t = ctx.currentTime
+          const releaseSec = immediate
+            ? AUDIO_CONFIG.RETRIGGER_FADE_SEC
+            : allDamperless
+              ? AUDIO_CONFIG.HIGH_NOTE_RELEASE_SEC
+              : AUDIO_CONFIG.RELEASE_SEC
+
+          try {
+            voiceGroupGain.gain.cancelScheduledValues(t)
+            const currentVal = Math.max(0.0001, voiceGroupGain.gain.value)
+            voiceGroupGain.gain.setValueAtTime(currentVal, t)
+            voiceGroupGain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec)
+
+            if (!immediate) {
+              for (const node of noteNodes) {
+                if (!node.isDamperless) {
+                  node.filter.frequency.cancelScheduledValues(t)
+                  const currentFreq = Math.max(80, node.filter.frequency.value)
+                  node.filter.frequency.setValueAtTime(currentFreq, t)
+                  node.filter.frequency.exponentialRampToValueAtTime(
+                    Math.min(currentFreq, node.damperCutoffFloor),
+                    t + releaseSec * 0.72
+                  )
+                }
+              }
+            }
+          } catch {
+            // Ignore disposed context errors
+          }
+
+          const stopAt = t + releaseSec + 0.04
           for (const node of noteNodes) {
-            if (!node.isDamperless) {
-              node.filter.frequency.cancelScheduledValues(t)
-              const currentFreq = Math.max(80, node.filter.frequency.value)
-              node.filter.frequency.setValueAtTime(currentFreq, t)
-              node.filter.frequency.exponentialRampToValueAtTime(
-                Math.min(currentFreq, node.damperCutoffFloor),
-                t + releaseSec * 0.72
-              )
+            try {
+              node.source.stop(stopAt)
+            } catch {
+              // Ignore already stopped sources
             }
           }
+
+          window.setTimeout(() => {
+            voiceGroupGain.disconnect()
+            for (const node of noteNodes) {
+              node.source.disconnect()
+              node.filter.disconnect()
+              node.panner?.disconnect()
+            }
+          }, (releaseSec + 0.08) * 1000)
         }
+        stopVoice = cleanup
+
+        if (cancelled || this.activeVoices.get(key) !== voice) {
+          cleanup(true)
+          return
+        }
+
+        const effectiveHoldSec = Math.min(holdSec, Math.max(0.2, maxBufferDuration - 0.15))
+        const autoDelayMs = Math.max(0, (startTime + effectiveHoldSec - ctx.currentTime) * 1000)
+        autoTimer = window.setTimeout(() => {
+          autoTimer = null
+          if (this.activeVoices.get(key) === voice) this.activeVoices.delete(key)
+          cleanup(false)
+        }, autoDelayMs)
       } catch {
-        // Ignore disposed context errors
+        if (this.activeVoices.get(key) === voice) this.activeVoices.delete(key)
+        stopVoice?.(true)
       }
-
-      const stopAt = t + releaseSec + 0.04
-      for (const node of noteNodes) {
-        try {
-          node.source.stop(stopAt)
-        } catch {
-          // Ignore already stopped sources
-        }
-      }
-
-      window.setTimeout(() => {
-        voiceGroupGain.disconnect()
-        for (const node of noteNodes) {
-          node.source.disconnect()
-          node.filter.disconnect()
-          node.panner?.disconnect()
-        }
-      }, (releaseSec + 0.08) * 1000)
     }
 
-    const effectiveHoldSec = Math.min(holdSec, Math.max(0.2, maxBufferDuration - 0.15))
-    const autoTimer = window.setTimeout(() => {
-      this.activeVoices.delete(key)
-      cleanup(false)
-    }, (Math.max(0, startTime - now) + effectiveHoldSec) * 1000)
-
-    this.activeVoices.set(key, {
-      stop: (immediate = false) => {
-        window.clearTimeout(autoTimer)
-        cleanup(immediate)
-      }
-    })
-
+    void start()
     return key
   }
 

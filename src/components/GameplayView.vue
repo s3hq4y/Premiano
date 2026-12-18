@@ -41,6 +41,7 @@ interface RuntimeNote extends ChartNote {
   autoOnly: boolean
   voiceKey?: string
   audioDurationMs: number
+  pitchTag: string
 }
 
 interface RuntimeBackgroundNote extends ChartNote {
@@ -122,6 +123,9 @@ const judgmentCounts = reactive<Record<JudgmentType, number>>({
 })
 
 let runtimeNotes: RuntimeNote[] = []
+let playerNotes: RuntimeNote[] = []
+let autoNotes: RuntimeNote[] = []
+let notesByLane: RuntimeNote[][] = []
 let backgroundNotes: RuntimeBackgroundNote[] = []
 let runtimeChart: RuntimeChart | null = null
 const runtimeUnits = ref(0)
@@ -133,6 +137,27 @@ let pausedAtMs = 0
 let finishedEmitted = false
 let finalizing = false
 let seqCounter = 0
+let playerCursor = 0
+let autoCursor = 0
+let autoModeCursor = 0
+let backgroundCursor = 0
+let playheadMs = 0
+let lastHudUpdatePerf = -Infinity
+const activeHolds = new Set<RuntimeNote>()
+const activeHoldsByLane: Array<Set<RuntimeNote>> = Array.from(
+  { length: 12 },
+  () => new Set<RuntimeNote>()
+)
+const autoFlashTimers: Array<number | null> = Array.from(
+  { length: 12 },
+  () => null as number | null
+)
+
+const notesCanvas = ref<HTMLCanvasElement | null>(null)
+let notesContext: CanvasRenderingContext2D | null = null
+let notesWidth = 0
+let notesHeight = 0
+let notesResizeObserver: ResizeObserver | null = null
 
 const totalUnits = computed(() => runtimeUnits.value)
 
@@ -199,21 +224,6 @@ const keyToLane = computed(() => {
   return map
 })
 
-const visibleNotes = ref<
-  Array<{
-    id: string
-    lane: LaneIndex
-    isBlack: boolean
-    leftPct: number
-    widthPct: number
-    headProgress: number
-    tailProgress: number
-    isHold: boolean
-    holding: boolean
-    pitchTag: string
-    opacity: number
-  }>
->([])
 
 function initRun() {
   audioEngine.stopAll()
@@ -224,23 +234,36 @@ function initRun() {
   runtimeDifficultyName.value = chart.difficultyName
   runtimeStarRating.value = chart.starRating
 
-  const toRuntime = (n: ChartNote, autoOnly: boolean): RuntimeNote => ({
-    ...n,
-    timeMs: n.timeMs * timeScale,
-    midiNotes: shiftMidis(n.midiNotes),
-    audioDurationMs: n.durationMs * timeScale,
-    durationMs: props.mods.holdOff ? 0 : n.durationMs * timeScale,
-    hit: false,
-    missed: false,
-    holding: false,
-    holdCompleted: false,
-    autoOnly
-  })
+  const toRuntime = (n: ChartNote, autoOnly: boolean): RuntimeNote => {
+    const midiNotes = shiftMidis(n.midiNotes)
+    return {
+      ...n,
+      timeMs: n.timeMs * timeScale,
+      midiNotes,
+      pitchTag: midiNotes.map(midiToNoteName).join('+'),
+      audioDurationMs: n.durationMs * timeScale,
+      durationMs: props.mods.holdOff ? 0 : n.durationMs * timeScale,
+      hit: false,
+      missed: false,
+      holding: false,
+      holdCompleted: false,
+      autoOnly
+    }
+  }
 
-  runtimeNotes = [
-    ...chart.playerNotes.map((n) => toRuntime(n, false)),
-    ...chart.autoNotes.map((n) => toRuntime(n, true))
-  ].sort((a, b) => a.timeMs - b.timeMs)
+  playerNotes = chart.playerNotes.map((n) => toRuntime(n, false))
+  autoNotes = chart.autoNotes.map((n) => toRuntime(n, true))
+  playerNotes.sort((a, b) => a.timeMs - b.timeMs)
+  autoNotes.sort((a, b) => a.timeMs - b.timeMs)
+  runtimeNotes = [...playerNotes, ...autoNotes].sort((a, b) => a.timeMs - b.timeMs)
+
+  // Per-lane indexes make input lookup O(log n + notes in the hit window),
+  // instead of scanning every note in the chart for each key press.
+  notesByLane = Array.from({ length: 12 }, () => [])
+  for (const note of playerNotes) notesByLane[note.lane].push(note)
+  for (const laneNotes of notesByLane) {
+    laneNotes.sort((a, b) => a.timeMs - b.timeMs)
+  }
 
   backgroundNotes = (props.difficulty.backgroundNotes ?? [])
     .map((n) => ({
@@ -251,10 +274,20 @@ function initRun() {
       played: false
     }))
     .sort((a, b) => a.timeMs - b.timeMs)
+
+  playerCursor = 0
+  autoCursor = 0
+  autoModeCursor = 0
+  backgroundCursor = 0
+  activeHolds.clear()
+  for (const holds of activeHoldsByLane) holds.clear()
+  for (let lane = 0; lane < 12; lane++) clearAutoFlash(lane)
+
   combo.value = 0
   maxCombo.value = 0
   lastJudgment.value = null
   finishedEmitted = false
+  finalizing = false
   judgmentCounts.MAX = 0
   judgmentCounts['300'] = 0
   judgmentCounts['200'] = 0
@@ -263,9 +296,293 @@ function initRun() {
   judgmentCounts.MISS = 0
   pressedLanes.fill(false)
   autoFlashLanes.fill(false)
+  playheadMs = 0
+  lastHudUpdatePerf = -Infinity
   currentTimeMs.value = 0
   isPaused.value = false
   startPerfMs = performance.now()
+}
+
+function lowerBoundByTime<T extends { timeMs: number }>(notes: T[], timeMs: number): number {
+  let low = 0
+  let high = notes.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (notes[mid].timeMs < timeMs) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+function clearAutoFlash(lane: number) {
+  const timer = autoFlashTimers[lane]
+  if (timer !== null) {
+    window.clearTimeout(timer)
+    autoFlashTimers[lane] = null
+  }
+  autoFlashLanes[lane] = false
+}
+
+function flashAutoLane(lane: number, persistent = false) {
+  const timer = autoFlashTimers[lane]
+  if (timer !== null) window.clearTimeout(timer)
+  autoFlashTimers[lane] = null
+  autoFlashLanes[lane] = true
+  if (!persistent) {
+    autoFlashTimers[lane] = window.setTimeout(() => {
+      autoFlashLanes[lane] = false
+      autoFlashTimers[lane] = null
+    }, 140)
+  }
+}
+
+function addHolding(note: RuntimeNote) {
+  if (note.durationMs <= 0 || note.holdCompleted) return
+  note.holding = true
+  activeHolds.add(note)
+  activeHoldsByLane[note.lane].add(note)
+}
+
+function removeHolding(note: RuntimeNote) {
+  note.holding = false
+  activeHolds.delete(note)
+  activeHoldsByLane[note.lane]?.delete(note)
+}
+
+function playAutomaticNote(note: RuntimeNote, autoMode: boolean) {
+  note.hit = true
+  const playDur =
+    note.audioDurationMs > 0
+      ? note.audioDurationMs + 160
+      : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+  note.voiceKey = audioEngine.playNotes(
+    note.midiNotes,
+    note.velocity * (autoMode ? 1 : BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE),
+    playDur,
+    `${autoMode ? 'auto' : 'arp'}_${note.id}`
+  )
+  if (note.durationMs > 0) {
+    flashAutoLane(note.lane, true)
+    addHolding(note)
+  } else {
+    flashAutoLane(note.lane)
+  }
+  if (autoMode) recordJudgment('MAX', 0)
+}
+
+function processActiveHolds(judgeTime: number) {
+  // Only active holds are visited; completed chart history is never scanned.
+  for (const note of activeHolds) {
+    if (!note.holding || note.holdCompleted) {
+      removeHolding(note)
+      continue
+    }
+    if (judgeTime < note.timeMs + note.durationMs) continue
+
+    removeHolding(note)
+    note.holdCompleted = true
+    if (effectiveAuto.value || note.autoOnly) {
+      clearAutoFlash(note.lane)
+      if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+    }
+    if (effectiveAuto.value || !note.autoOnly) recordJudgment('MAX', 0)
+    if (finishedEmitted) return
+  }
+}
+
+function processNoteHeads(judgeTime: number, missWindow: number) {
+  if (effectiveAuto.value) {
+    // AutoPlay/Cinema uses one global cursor to preserve judgment order.
+    while (autoModeCursor < runtimeNotes.length) {
+      const note = runtimeNotes[autoModeCursor]
+      if (note.hit || note.missed || note.holdCompleted) {
+        autoModeCursor++
+        continue
+      }
+      if (judgeTime < note.timeMs) break
+      autoModeCursor++
+      playAutomaticNote(note, true)
+      if (finishedEmitted) return
+    }
+    return
+  }
+
+  // Player misses and automatic fill-in notes have independent cursors. A
+  // player note inside its hit window must not block a due auto note later in
+  // the chart.
+  while (playerCursor < playerNotes.length) {
+    const note = playerNotes[playerCursor]
+    if (note.hit || note.missed || note.holdCompleted) {
+      playerCursor++
+      continue
+    }
+    if (judgeTime - note.timeMs <= missWindow) break
+    note.missed = true
+    if (note.durationMs > 0) note.holdCompleted = true
+    playerCursor++
+    recordJudgment('MISS')
+    if (note.durationMs > 0) recordJudgment('MISS')
+    if (finishedEmitted) return
+  }
+
+  while (autoCursor < autoNotes.length) {
+    const note = autoNotes[autoCursor]
+    if (note.hit || note.missed || note.holdCompleted) {
+      autoCursor++
+      continue
+    }
+    if (judgeTime < note.timeMs) break
+    autoCursor++
+    playAutomaticNote(note, false)
+  }
+}
+
+function processBackgroundNotes(judgeTime: number) {
+  while (backgroundCursor < backgroundNotes.length) {
+    const bg = backgroundNotes[backgroundCursor]
+    if (bg.timeMs > judgeTime + BACKGROUND_PLAYBACK_CONFIG.LOOKAHEAD_MS) break
+    backgroundCursor++
+    if (bg.played) continue
+    bg.played = true
+    const delaySec = Math.max(0, (bg.timeMs - judgeTime) / 1000)
+    const playDur =
+      bg.durationMs > 0 ? bg.durationMs + 180 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+    audioEngine.playNotes(
+      bg.midiNotes,
+      bg.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE,
+      playDur,
+      `bg_${bg.id}`,
+      delaySec
+    )
+  }
+}
+
+function resetBackgroundForPause(judgeTime: number) {
+  const oldCursor = backgroundCursor
+  let firstFuture = lowerBoundByTime(backgroundNotes, judgeTime)
+  while (
+    firstFuture < backgroundNotes.length &&
+    backgroundNotes[firstFuture].timeMs <= judgeTime
+  ) {
+    firstFuture++
+  }
+  // Only notes already scheduled inside the lookahead window need to be rewound.
+  if (firstFuture < oldCursor) {
+    for (let index = firstFuture; index < oldCursor; index++) {
+      backgroundNotes[index].played = false
+    }
+    backgroundCursor = firstFuture
+  }
+}
+
+function prewarmCurrentChart() {
+  const midis: number[] = []
+  for (const note of runtimeNotes) midis.push(...note.midiNotes)
+  for (const note of backgroundNotes) midis.push(...note.midiNotes)
+  const fallbackMidis = shiftMidis(
+    Array.from({ length: columnCount.value }, (_, lane) =>
+      getModeColumnFallbackMidi(gameMode.value, lane)
+    )
+  )
+  // Runtime and background notes already contain the active pitch shift.
+  audioEngine.prewarmNotes([...midis, ...fallbackMidis])
+}
+
+function resizeNotesCanvas() {
+  const canvas = notesCanvas.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  notesWidth = rect.width
+  notesHeight = rect.height
+  if (notesWidth <= 0 || notesHeight <= 0) return
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  canvas.width = Math.max(1, Math.round(notesWidth * dpr))
+  canvas.height = Math.max(1, Math.round(notesHeight * dpr))
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.setTransform(dpr, 0, 0, dpr, 0, 0)
+  notesContext = context
+  drawNotes(playheadMs - props.settings.audioOffsetMs)
+}
+
+function drawRuntimeNote(
+  note: RuntimeNote,
+  judgeTime: number,
+  layout: ReturnType<typeof getModeKeyboardLayout>
+) {
+  const context = notesContext
+  if (!context || notesWidth <= 0 || notesHeight <= 0) return
+  const geom = layout[note.lane]
+  if (!geom) return
+
+  const approach = props.settings.approachTimeMs
+  const headProgress = note.holding ? 1 : 1 - (note.timeMs - judgeTime) / approach
+  const opacity = noteOpacity(headProgress)
+  if (opacity <= 0) return
+  const tailProgress = 1 - (note.timeMs + note.durationMs - judgeTime) / approach
+  const x = (geom.laneLeftPct / 100) * notesWidth
+  const width = (geom.laneWidthPct / 100) * notesWidth
+  const headY = headProgress * notesHeight
+
+  context.save()
+  context.globalAlpha = opacity
+  if (note.durationMs > 0) {
+    const bodyTop = Math.max(-0.05, Math.min(1.02, tailProgress)) * notesHeight
+    const bodyBottom = Math.max(0, Math.min(1.02, headProgress)) * notesHeight
+    const bodyHeight = Math.max(0, bodyBottom - bodyTop)
+    if (bodyHeight > 0) {
+      context.fillStyle = geom.isBlack
+        ? 'rgba(251, 146, 60, 0.68)'
+        : 'rgba(56, 189, 248, 0.68)'
+      context.fillRect(x + 2, bodyTop, Math.max(0, width - 4), bodyHeight)
+    }
+  }
+
+  context.fillStyle = geom.isBlack ? '#fb923c' : '#38bdf8'
+  context.fillRect(x + 3, headY - 12, Math.max(0, width - 6), 24)
+  context.strokeStyle = geom.isBlack ? '#fed7aa' : '#bae6fd'
+  context.lineWidth = 1
+  context.strokeRect(x + 3.5, headY - 11.5, Math.max(0, width - 7), 23)
+  if (props.settings.showNotePitchTag && width > 28) {
+    context.fillStyle = geom.isBlack ? '#431407' : '#082f49'
+    context.fillText(note.pitchTag, x + width / 2, headY)
+  }
+  context.restore()
+}
+
+function drawNotes(judgeTime: number) {
+  const context = notesContext
+  if (!context || notesWidth <= 0 || notesHeight <= 0) return
+  context.clearRect(0, 0, notesWidth, notesHeight)
+  context.font = '900 10px sans-serif'
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+
+  const layout = keyboardLayout.value
+  const approach = props.settings.approachTimeMs
+  const startTime = judgeTime - 240
+  const endTime = judgeTime + approach
+  const laneCount = Math.min(columnCount.value, notesByLane.length)
+
+  // Binary-search each lane's time window; no full-chart scan is needed to
+  // produce the falling-note frame.
+  for (let lane = 0; lane < laneCount; lane++) {
+    const notes = notesByLane[lane]
+    let index = lowerBoundByTime(notes, startTime)
+    for (; index < notes.length; index++) {
+      const note = notes[index]
+      if (note.timeMs > endTime) break
+      if (note.missed || note.holdCompleted || (note.hit && note.durationMs === 0)) continue
+      drawRuntimeNote(note, judgeTime, layout)
+    }
+  }
+
+  // A held note can have its head far above the normal time window.
+  for (const note of activeHolds) {
+    if (note.autoOnly || note.missed || note.holdCompleted || note.timeMs >= startTime) continue
+    drawRuntimeNote(note, judgeTime, layout)
+  }
 }
 
 function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
@@ -303,20 +620,23 @@ function handleLanePress(lane: LaneIndex) {
   if (isPaused.value || effectiveAuto.value) return
   pressedLanes[lane] = true
 
-  const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  const nowSongMs = playheadMs - props.settings.audioOffsetMs
   const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
+  const laneNotes = notesByLane[lane] ?? []
   let candidate: RuntimeNote | null = null
   let bestAbs = Infinity
+  const start = lowerBoundByTime(laneNotes, nowSongMs - missWindow)
 
-  for (const note of runtimeNotes) {
-    if (note.autoOnly || note.lane !== lane || note.hit || note.missed) continue
+  for (let index = start; index < laneNotes.length; index++) {
+    const note = laneNotes[index]
     const delta = note.timeMs - nowSongMs
+    if (delta > missWindow) break
+    if (note.hit || note.missed) continue
     const abs = Math.abs(delta)
     if (abs <= missWindow && abs < bestAbs) {
       bestAbs = abs
       candidate = note
     }
-    if (note.timeMs - nowSongMs > missWindow) break
   }
 
   if (candidate) {
@@ -334,9 +654,7 @@ function handleLanePress(lane: LaneIndex) {
       `note_${candidate.id}`
     )
 
-    if (j !== 'MISS' && candidate.durationMs > 0) {
-      candidate.holding = true
-    }
+    if (j !== 'MISS' && candidate.durationMs > 0) addHolding(candidate)
     recordJudgment(j, deltaMs)
   } else {
     audioEngine.playNotes(
@@ -350,27 +668,31 @@ function handleLanePress(lane: LaneIndex) {
 
 function handleLaneRelease(lane: LaneIndex) {
   pressedLanes[lane] = false
-  if (isPaused.value || effectiveAuto.value) return
-  if (effectiveNoRelease.value) return
+  if (isPaused.value || effectiveAuto.value || effectiveNoRelease.value) return
 
-  const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  const nowSongMs = playheadMs - props.settings.audioOffsetMs
   const w = (type: JudgmentType) => JUDGMENT_WINDOWS_MS[type] * windowScale.value
-  for (const note of runtimeNotes) {
-    if (note.lane === lane && note.holding && !note.holdCompleted) {
-      note.holding = false
-      note.holdCompleted = true
-      if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+  const holds = activeHoldsByLane[lane]
+  if (!holds) return
 
-      const endMs = note.timeMs + note.durationMs
-      const remaining = endMs - nowSongMs
-      if (remaining <= w('200')) {
-        recordJudgment(remaining <= w('300') ? 'MAX' : '300', Math.round(-remaining))
-      } else if (remaining <= w('MISS') + 90) {
-        recordJudgment('100', Math.round(-remaining))
-      } else {
-        recordJudgment('MISS', null)
-      }
+  // Deleting the current Set entry during iteration is safe and avoids an
+  // allocation or a scan of the complete chart.
+  for (const note of holds) {
+    if (note.autoOnly || note.holdCompleted || !note.holding) continue
+    removeHolding(note)
+    note.holdCompleted = true
+
+    const endMs = note.timeMs + note.durationMs
+    const remaining = endMs - nowSongMs
+    if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+    if (remaining <= w('200')) {
+      recordJudgment(remaining <= w('300') ? 'MAX' : '300', Math.round(-remaining))
+    } else if (remaining <= w('MISS') + 90) {
+      recordJudgment('100', Math.round(-remaining))
+    } else {
+      recordJudgment('MISS', null)
     }
+    if (finishedEmitted) break
   }
 }
 
@@ -390,6 +712,8 @@ function finalizeRemainingNotes() {
       recordJudgment('MISS', null)
     }
   }
+  activeHolds.clear()
+  for (const holds of activeHoldsByLane) holds.clear()
 }
 
 function finishGame(passed = true, aborted = false) {
@@ -444,148 +768,32 @@ function finishGame(passed = true, aborted = false) {
 }
 
 function tick(nowPerf: number) {
-  if (!isPaused.value) {
-    const elapsed = nowPerf - startPerfMs
-    currentTimeMs.value = elapsed
-    const approach = props.settings.approachTimeMs
-    const judgeTime = elapsed - props.settings.audioOffsetMs
-
-    const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
-    for (const note of runtimeNotes) {
-      if (note.autoOnly && !effectiveAuto.value) {
-        // Auto-played fill-in notes: sound + green keyboard glow only, no lane light,
-        // no judgment count, so they never count as player-hit notes.
-        if (!note.hit && judgeTime >= note.timeMs) {
-          note.hit = true
-          autoFlashLanes[note.lane] = true
-          const playDur =
-            note.audioDurationMs > 0
-              ? note.audioDurationMs + 160
-              : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
-          note.voiceKey = audioEngine.playNotes(
-            note.midiNotes,
-            note.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE,
-            playDur,
-            `arp_${note.id}`
-          )
-          if (note.durationMs > 0) {
-            note.holding = true
-          } else {
-            window.setTimeout(() => {
-              autoFlashLanes[note.lane] = false
-            }, 140)
-          }
-        }
-        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
-          note.holding = false
-          note.holdCompleted = true
-          autoFlashLanes[note.lane] = false
-          if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
-        }
-      } else if (effectiveAuto.value) {
-        if (!note.hit && judgeTime >= note.timeMs) {
-          note.hit = true
-          autoFlashLanes[note.lane] = true
-          const playDur =
-            note.audioDurationMs > 0
-              ? note.audioDurationMs + 160
-              : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
-          note.voiceKey = audioEngine.playNotes(
-            note.midiNotes,
-            note.velocity,
-            playDur,
-            `auto_${note.id}`
-          )
-          recordJudgment('MAX', 0)
-          if (note.durationMs > 0) {
-            note.holding = true
-          } else {
-            window.setTimeout(() => {
-              autoFlashLanes[note.lane] = false
-            }, 140)
-          }
-        }
-        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
-          note.holding = false
-          note.holdCompleted = true
-          autoFlashLanes[note.lane] = false
-          if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
-          recordJudgment('MAX', 0)
-        }
-      } else {
-        if (!note.hit && !note.missed && judgeTime - note.timeMs > missWindow) {
-          note.missed = true
-          recordJudgment('MISS', null)
-          if (note.durationMs > 0) {
-            note.holdCompleted = true
-            recordJudgment('MISS', null)
-          }
-        }
-        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
-          note.holding = false
-          note.holdCompleted = true
-          recordJudgment('MAX', 0)
-        }
-      }
-    }
-
-    if (finishedEmitted) return
-
-    for (const bg of backgroundNotes) {
-      if (bg.played) continue
-      if (bg.timeMs > judgeTime + BACKGROUND_PLAYBACK_CONFIG.LOOKAHEAD_MS) break
-      bg.played = true
-      const delaySec = Math.max(0, (bg.timeMs - judgeTime) / 1000)
-      const playDur =
-        bg.durationMs > 0 ? bg.durationMs + 180 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
-      audioEngine.playNotes(
-        bg.midiNotes,
-        bg.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE,
-        playDur,
-        `bg_${bg.id}`,
-        delaySec
-      )
-    }
-
-    const layout = keyboardLayout.value
-    const nextVisible: typeof visibleNotes.value = []
-    for (const note of runtimeNotes) {
-      if (note.autoOnly) continue
-      if (note.missed) continue
-      if (note.hit && note.durationMs === 0) continue
-      if (note.holdCompleted) continue
-
-      const endMs = note.timeMs + note.durationMs
-      if (note.timeMs - judgeTime > approach) break
-      if (endMs - judgeTime < -240 && !note.holding) continue
-
-      const rawHead = 1 - (note.timeMs - judgeTime) / approach
-      const headProgress = note.holding ? 1 : rawHead
-      const tailProgress = 1 - (endMs - judgeTime) / approach
-      const geom = layout[note.lane]
-
-      nextVisible.push({
-        id: note.id,
-        lane: note.lane,
-        isBlack: geom.isBlack,
-        leftPct: geom.laneLeftPct,
-        widthPct: geom.laneWidthPct,
-        headProgress,
-        tailProgress,
-        isHold: note.durationMs > 0,
-        holding: note.holding,
-        pitchTag: note.midiNotes.map(midiToNoteName).join('+'),
-        opacity: noteOpacity(headProgress)
-      })
-    }
-    visibleNotes.value = nextVisible
-
-    if (elapsed >= songDurationMs.value) {
-      finishGame()
-      return
-    }
+  if (isPaused.value) {
+    rafId = null
+    return
   }
+
+  const elapsed = nowPerf - startPerfMs
+  playheadMs = elapsed
+  // The playhead used for judgment/canvas remains 60fps; only the HUD ref is throttled.
+  if (nowPerf - lastHudUpdatePerf >= 100) {
+    currentTimeMs.value = elapsed
+    lastHudUpdatePerf = nowPerf
+  }
+  const judgeTime = elapsed - props.settings.audioOffsetMs
+  const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
+
+  processNoteHeads(judgeTime, missWindow)
   if (finishedEmitted) return
+  processActiveHolds(judgeTime)
+  if (finishedEmitted) return
+  processBackgroundNotes(judgeTime)
+  drawNotes(judgeTime)
+
+  if (elapsed >= songDurationMs.value) {
+    finishGame()
+    return
+  }
   rafId = window.requestAnimationFrame(tick)
 }
 
@@ -593,29 +801,28 @@ function togglePause() {
   if (isPaused.value) {
     startPerfMs += performance.now() - pausedAtMs
     isPaused.value = false
+    lastHudUpdatePerf = -Infinity
+    currentTimeMs.value = playheadMs
+    void audioEngine.unlock().then(prewarmCurrentChart)
+    if (rafId === null) rafId = window.requestAnimationFrame(tick)
   } else {
     pausedAtMs = performance.now()
     isPaused.value = true
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
     audioEngine.stopAll()
     pressedLanes.fill(false)
-    const judgeTime = currentTimeMs.value - props.settings.audioOffsetMs
-    for (const bg of backgroundNotes) {
-      if (bg.timeMs > judgeTime) bg.played = false
-    }
-    for (const note of runtimeNotes) {
-      if (!note.autoOnly) continue
-      if (note.timeMs > judgeTime) {
-        note.hit = false
-        note.holding = false
-        note.holdCompleted = false
-        note.voiceKey = undefined
-      }
-    }
+    resetBackgroundForPause(playheadMs - props.settings.audioOffsetMs)
   }
 }
 
 function retry() {
   initRun()
+  resizeNotesCanvas()
+  void audioEngine.unlock().then(prewarmCurrentChart)
+  if (rafId === null) rafId = window.requestAnimationFrame(tick)
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -644,13 +851,13 @@ function onKeyUp(e: KeyboardEvent) {
 
 onMounted(() => {
   initRun()
-  void audioEngine.unlock().then(() => {
-    const chartMidis = props.difficulty.notes.flatMap((n) => shiftMidis(n.midiNotes))
-    const fallbackMidis = shiftMidis(
-      Array.from({ length: columnCount.value }, (_, i) => getModeColumnFallbackMidi(gameMode.value, i))
-    )
-    audioEngine.prewarmNotes([...chartMidis, ...fallbackMidis])
-  })
+  resizeNotesCanvas()
+  if (typeof ResizeObserver !== 'undefined' && notesCanvas.value) {
+    notesResizeObserver = new ResizeObserver(() => resizeNotesCanvas())
+    notesResizeObserver.observe(notesCanvas.value)
+  }
+  window.addEventListener('resize', resizeNotesCanvas)
+  void audioEngine.unlock().then(prewarmCurrentChart)
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
   rafId = window.requestAnimationFrame(tick)
@@ -658,10 +865,18 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (rafId !== null) window.cancelAnimationFrame(rafId)
+  notesResizeObserver?.disconnect()
+  notesResizeObserver = null
+  window.removeEventListener('resize', resizeNotesCanvas)
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
+  for (let lane = 0; lane < 12; lane++) clearAutoFlash(lane)
+  activeHolds.clear()
+  for (const holds of activeHoldsByLane) holds.clear()
+  notesContext = null
   audioEngine.stopAll()
 })
+
 </script>
 
 <template>
@@ -717,32 +932,7 @@ onUnmounted(() => {
           </div>
 
           <div class="notes-layer">
-            <template v-for="note in visibleNotes" :key="note.id">
-              <div
-                v-if="note.isHold"
-                class="hold-body"
-                :class="{ black: note.isBlack, holding: note.holding }"
-                :style="{
-                  left: `${note.leftPct}%`,
-                  width: `${note.widthPct}%`,
-                  top: `${Math.max(-5, note.tailProgress * 100)}%`,
-                  height: `${Math.max(0, (Math.min(1.02, note.headProgress) - Math.max(-0.05, note.tailProgress)) * 100)}%`,
-                  opacity: note.opacity
-                }"
-              />
-              <div
-                class="note-head"
-                :class="{ black: note.isBlack, holding: note.holding }"
-                :style="{
-                  left: `${note.leftPct}%`,
-                  width: `${note.widthPct}%`,
-                  top: `${note.headProgress * 100}%`,
-                  opacity: note.opacity
-                }"
-              >
-                <span v-if="settings.showNotePitchTag" class="note-pitch">{{ note.pitchTag }}</span>
-              </div>
-            </template>
+            <canvas ref="notesCanvas" class="notes-canvas" aria-hidden="true" />
           </div>
 
           <div v-if="mods.cover" class="cover-overlay" />
@@ -935,6 +1125,11 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+.notes-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .cover-overlay {
   position: absolute;

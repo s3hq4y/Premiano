@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RotateCcw, Volume2, X, Keyboard, Gauge, Trash2 } from 'lucide-vue-next'
 import { GAME_MODE_CONFIG, SCROLL_CONFIG } from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
+import AppRangeSlider from '@/components/AppRangeSlider.vue'
 import type { GameMode, GameSettings, LaneIndex } from '@/types/game'
 import {
   approachMsToSpeedRating,
@@ -228,16 +229,17 @@ onUnmounted(() => {
           </div>
 
           <div class="slider-row">
-            <span class="range-edge">极快 ({{ SCROLL_CONFIG.MIN_APPROACH_MS }}ms)</span>
-            <input
-              type="range"
+            <AppRangeSlider
+              :model-value="settings.approachTimeMs"
               :min="SCROLL_CONFIG.MIN_APPROACH_MS"
               :max="SCROLL_CONFIG.MAX_APPROACH_MS"
               :step="SCROLL_CONFIG.STEP_MS"
-              :value="settings.approachTimeMs"
-              @input="updateField('approachTimeMs', Number(($event.target as HTMLInputElement).value))"
+              accent="#ff66aa"
+              aria-label="音符下落用时"
+              :min-label="`极快 (${SCROLL_CONFIG.MIN_APPROACH_MS}ms)`"
+              :max-label="`慢速 (${SCROLL_CONFIG.MAX_APPROACH_MS}ms)`"
+              @update:model-value="updateField('approachTimeMs', $event)"
             />
-            <span class="range-edge">慢速 ({{ SCROLL_CONFIG.MAX_APPROACH_MS }}ms)</span>
           </div>
 
           <div class="preset-row">
@@ -257,32 +259,30 @@ onUnmounted(() => {
         <!-- Audio & Visual Section -->
         <section class="section-card two-col">
           <div class="control-block">
-            <div class="label-row">
-              <span class="icon-label"><Volume2 :size="15" /> 主音量</span>
-              <strong>{{ Math.round(settings.masterVolume * 100) }}%</strong>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.02"
-              :value="settings.masterVolume"
-              @input="updateField('masterVolume', Number(($event.target as HTMLInputElement).value))"
+            <AppRangeSlider
+              :model-value="settings.masterVolume"
+              :min="0"
+              :max="1"
+              :step="0.02"
+              accent="#ff66aa"
+              label="主音量"
+              :value-text="`${Math.round(settings.masterVolume * 100)}%`"
+              aria-label="主音量"
+              @update:model-value="updateField('masterVolume', $event)"
             />
           </div>
 
           <div class="control-block">
-            <div class="label-row">
-              <span>音频延迟校准 (Offset)</span>
-              <strong>{{ settings.audioOffsetMs >= 0 ? `+${settings.audioOffsetMs}` : settings.audioOffsetMs }} ms</strong>
-            </div>
-            <input
-              type="range"
-              min="-200"
-              max="200"
-              step="5"
-              :value="settings.audioOffsetMs"
-              @input="updateField('audioOffsetMs', Number(($event.target as HTMLInputElement).value))"
+            <AppRangeSlider
+              :model-value="settings.audioOffsetMs"
+              :min="-200"
+              :max="200"
+              :step="5"
+              accent="#ff66aa"
+              label="音频延迟校准 (Offset)"
+              :value-text="`${settings.audioOffsetMs >= 0 ? '+' : ''}${settings.audioOffsetMs} ms`"
+              aria-label="音频延迟校准"
+              @update:model-value="updateField('audioOffsetMs', $event)"
             />
           </div>
 
@@ -584,16 +584,11 @@ onUnmounted(() => {
 }
 
 .slider-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+  display: block;
 }
 
-.slider-row input[type='range'],
-.control-block input[type='range'] {
-  flex: 1;
-  accent-color: var(--accent-pink);
-  cursor: pointer;
+.control-block :deep(.range-control) {
+  width: 100%;
 }
 
 .range-edge {

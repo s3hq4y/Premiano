@@ -10,7 +10,7 @@
    - 先克隆全部音符再按时间排序，避免污染源谱面。
    - 按列记录上一个音符；若其 `durationMs > 0` 且新音符落在 `prev.timeMs + prev.durationMs + gapMs` 内，则把前一个长条截短为 `cut = n.timeMs - prev.timeMs - gapMs`；`cut < minHoldMs` 时退化为 `durationMs = 0`（单点），**不删除音符**。
 4. **难度削减** `applyChartModifiers(normalized, { chordLimit, chordWindowMs, arpeggioThresholdMs, beatMs })`：
-   - `chordLimit`：模组为 `-1` 时取 `GAME_MODE_CONFIG[mode].defaultChordLimit`。
+   - `chordLimit`：模组为 `-1` 时取 `GAME_MODE_CONFIG[mode].defaultChordLimit`；`0` 表示不限/关闭多压，`arpeggioThresholdMs = 0` 表示关闭短间隔自动演奏。
    - `beatMs = 60000 / max(20, song.bpm)`。
    - 内部先 `reduceChords`（多押削减），再 `extractAutoArpeggios`（短间隔自动演奏，`ARPEGGIO_SUBDIVISION = 4`，即每 16 分音符保留一个玩家音；`chordToleranceMs` 传入和弦窗口以保留同和弦音符）。
    - 被削减的音符进入 `autoNotes`。

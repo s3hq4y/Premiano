@@ -25,12 +25,19 @@
 - 暂停覆盖层：继续、重试、返回选歌、音量显示。
 - 自动填充音键帽使用 `.auto` 绿色样式（`.piano-white-key.auto`、`.piano-black-key.auto` 及模式覆写）。
 
+## AppRangeSlider.vue
+
+- 可复用滑杆组件，支持 `modelValue` / `update:modelValue`、最小最大值与步进、禁用状态、自定义强调色、标签、当前值和两端说明。
+- 使用渐变进度轨道、圆形滑块和 focus-visible 样式；同时适配 WebKit 与 Firefox。
+- 模组「自定义」参数、设置页速度、主音量和音频延迟均使用它。选歌页的彩虹星级筛选保留为独立特殊样式。
+
 ## ModSelectView.vue
 
-- 四个分类：难度削减、难度提升、自动化、转换。
+- 五个区域：难度削减、难度提升、自动化、转换、自定义。
 - 布尔模组点击切换；速度类互斥。
-- 滑杆：`difficultyAdjustWindowScale`、`chordLimit`（-1..4）、`arpeggioAutoMs`（0..300 步进 10）。
-- `resetAll()` 恢复全部默认值。
+- 转换中的 Chord Reduction / Auto Arpeggio 是开关卡片，参数分别由 `chordLimit`（-1..4）和 `arpeggioAutoMs`（0..300 步进 10）承载。
+- 自定义栏只显示已启用的可调项：Difficulty Adjust 窗口倍率、多压上限和短间隔阈值。
+- `resetAll()` 恢复全部默认值；按钮文案为「重置」。
 
 ## SettingsModal.vue
 

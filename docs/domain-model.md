@@ -41,7 +41,7 @@
 ## ModState
 
 布尔模组字段：`autoPlay`、`noFail`、`mirror`、`holdOff`、`halfTime`、`daycore`、`noRelease`、`hardRock`、`suddenDeath`、`perfect`、`doubleTime`、`nightcore`、`fadeIn`、`hidden`、`cover`、`flashlight`、`accuracyChallenge`、`cinema`、`difficultyAdjust`。
-数值字段：`difficultyAdjustWindowScale`（默认 1）、`chordLimit`（默认 -1 = 按模式默认）、`arpeggioAutoMs`（默认 100）。
+数值字段：`difficultyAdjustWindowScale`（默认 1）、`chordLimit`（默认 -1 = 按模式默认；界面用 0 表示不限/关闭多压）、`arpeggioAutoMs`（默认 100；0 = 关闭短间隔自动演奏）。
 
 ## GameSettings
 

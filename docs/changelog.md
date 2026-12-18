@@ -2,6 +2,16 @@
 
 按时间倒序记录主要功能演进。完整提交见 `git log`。
 
+## 未发布 — 模组自定义参数栏与统一滑杆
+
+- `ModSelectView.vue` 扩展为五个区域：难度削减 / 难度提升 / 自动化 / 转换 / **自定义（Custom Parameters）**。
+- 所有可调模组滑杆集中到「自定义」；Difficulty Adjust 窗口倍率、多压上限和短间隔自动演奏阈值按已启用状态显示。
+- 多压（Chord Reduction / CP）与短间隔自动演奏（Auto Arpeggio / AR）在「转换」中改为开关卡片，复用现有 `chordLimit` / `arpeggioAutoMs` 数值，不新增状态字段或改变默认玩法。
+- 新增 `AppRangeSlider.vue`：渐变进度轨道、圆形滑块、数值标签、禁用与键盘焦点状态，兼容 WebKit / Firefox。
+- 设置页的下落速度、主音量和音频延迟也接入统一滑杆；选歌页彩虹星级筛选保留独立样式。
+- 同步更新 `docs/mods.md`、`docs/ui.md`、`docs/configuration.md`、`docs/domain-model.md`、`docs/architecture.md`、`docs/gameplay.md`、`docs/memory.md` 与 README。
+- 远端 `bun run build` 通过；`bun test` 为 22 pass / 0 fail。
+
 ## 未发布 — 4K-S 楼梯映射模式与 4K 更名
 
 - 新增 `4K-S` 模式：12 个音高类按 `pc % 4` 轮流落入 4 列（C E G# / C# F A / D F# A# / D# G B），与现有 `4K-M` 相邻三音分组的映射并存。

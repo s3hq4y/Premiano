@@ -15,10 +15,12 @@
 | `4K-S` | 4 | `d f j k` | `flat4` | 0 |
 | `4K-M` | 4 | `d f j k` | `flat4` | 0 |
 
-## 难度削减滑杆
+## 模组参数滑杆
 
-- `ARPEGGIO_AUTO_CONFIG`：默认 100ms，范围 0..300，步进 10；0 = 关闭。
-- `CHORD_LIMIT_CONFIG`：`AUTO = -1`（取模式默认）、`UNLIMITED = 0`、范围 1..4。
+- `ARPEGGIO_AUTO_CONFIG`：默认 100ms，范围 0..300，步进 10；0 = 关闭，转换卡片也使用 0 表示关闭。
+- `CHORD_LIMIT_CONFIG`：`AUTO = -1`（取模式默认）、`UNLIMITED = 0`、范围 1..4；界面将 0 同时作为「不限 / 关闭多压」的状态。
+- Difficulty Adjust 窗口倍率在 `ModSelectView.vue` 中为 0.40..1.60，步进 0.05；三个模组参数滑杆统一由 `AppRangeSlider.vue` 渲染。
+- 设置页速度滑杆使用 `SCROLL_CONFIG`，主音量 0..1（步进 0.02）、音频延迟 -200..200ms（步进 5）也使用同一组件。
 
 ## 滚动
 
