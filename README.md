@@ -1,7 +1,7 @@
-# Premiano (钢琴下落式音游 · 4K / 7K / 12K)
+# Premiano (钢琴下落式音游 · 4K-S / 4K-M / 7K / 12K)
 
 <p align="center">
-  <b>基于 Bun + Vue 3 + TypeScript 构建的 4K / 7K / 12K 下落式钢琴节奏游戏</b><br>
+  <b>基于 Bun + Vue 3 + TypeScript 构建的 4K-S / 4K-M / 7K / 12K 下落式钢琴节奏游戏</b><br>
   融合 osu!(lazer) 选歌美学与经典手机端钢琴音游（如《极品钢琴》）手感
 </p>
 
@@ -29,7 +29,7 @@
   - 支持 **AutoPlay**、**NoFail**、**Mirror** 等 19 项布尔模组，以及多押上限、短间隔自动演奏两项难度削减滑杆。
   - 包含判定统计（MAX / 300 / 200 / 100 / 50 / MISS）、准确率、连击数、评级判定及本地成绩记录。
 - 🕹️ **多模式与难度重算**
-  - 4K / 7K / 12K 以及 4K 楼梯映射（`4K-STAIR`，`pc % 4` 落列）随时切换，键位与键盘布局随模式切换并持久化。
+  - 4K-S（楼梯映射，`pc % 4` 落列）、4K-M（相邻三音分组）、7K、12K 四种模式随时切换，键位与键盘布局随模式切换并持久化。
   - 自动演奏音符（和弦削减 + 密集琶音）不计入击打数与难度星级；难度名、星级、单点/长条数按当前模式与模组实时重算。
 
 ---
@@ -73,7 +73,7 @@ Premiano/
 │   ├── utils/            # 乐理与键盘几何、谱面削减、运行时谱面、封面、存储
 │   ├── components/
 │   │   ├── SongSelectView.vue  # osu!lazer 风格选歌大厅
-│   │   ├── GameplayView.vue    # 下落式游玩引擎（4K/7K/12K）
+│   │   ├── GameplayView.vue    # 下落式游玩引擎（4K-S/4K-M/7K/12K）
 │   │   ├── ModSelectView.vue   # 模组选择与难度削减滑杆
 │   │   ├── SettingsModal.vue   # 改键与速度设置面板（随模式变化）
 │   │   └── ResultView.vue      # 结算与评级面板

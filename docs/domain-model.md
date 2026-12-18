@@ -5,7 +5,7 @@
 ## 基础类型
 
 - `LaneIndex = 0 | 1 | ... | 11`：12 轨固定索引，音名顺序 C, C#, D, D#, E, F, F#, G, G#, A, A#, B。
-- `GameMode = '4K' | '7K' | '12K' | '4K-STAIR'`（`4K-STAIR` 为 4K 楼梯映射变体，`pc % 4` 落列）。
+- `GameMode = '4K-S' | '4K-M' | '7K' | '12K'`（`4K-S` 为楼梯映射，`pc % 4` 落列；`4K-M` 为相邻三音分组）。
 - `JudgmentType = 'MAX' | '300' | '200' | '100' | '50' | 'MISS'`。
 - `GradeType = 'SS' | 'S' | 'A' | 'B' | 'C' | 'D'`。
 
@@ -83,7 +83,7 @@
 
 ### chartModifier 导出函数
 
-`normalizeColumnOverlaps`、`mergeColumnChords`（同列和弦合并，4K/7K 重映射后使用）、`reduceChords`、`extractAutoArpeggios`、`applyChartModifiers`。
+`normalizeColumnOverlaps`、`mergeColumnChords`（同列和弦合并，4K-M/7K 重映射后使用）、`reduceChords`、`extractAutoArpeggios`、`applyChartModifiers`。
 
 ### MidiSongOptions
 

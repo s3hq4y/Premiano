@@ -28,7 +28,7 @@
 
 ### Premiano multi-mode mapping and chart modifiers
 - 7K：白键映射自身，黑键映射到中间白键。
-- 4K：12 音分 4 组且布局铺满 0..100%。
+- 4K-M：12 音分 4 组且布局铺满 0..100%；4K-S：`pc % 4` 楼梯映射。
 - 键位长度不匹配时回退模式默认键位。
 - `reduceChords`：超限时保留低音与次低音。
 - `reduceChords`：`limit <= 0` 或未超限时无操作。

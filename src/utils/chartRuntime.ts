@@ -55,7 +55,7 @@ export function buildRuntimeChart(
 ): RuntimeChart {
   const modeConfig = GAME_MODE_CONFIG[mode]
   const mapped = mapNotesToMode(difficulty.notes, mode)
-  // 4K/7K collapse several pitch classes into one column; fold same-column
+  // 4K-M / 4K-S / 7K collapse several pitch classes into one column; fold same-column
   // notes inside the chord window so one key press covers the whole chord.
   const merged =
     mode === '12K' ? mapped : mergeColumnChords(mapped, MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS)

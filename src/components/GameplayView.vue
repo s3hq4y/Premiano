@@ -766,7 +766,7 @@ onUnmounted(() => {
         <!-- Piano Fallboard Felt & Strike Judgment Rail -->
         <div class="piano-rail" />
 
-        <!-- Keyboard: 12K realistic piano, 7K all-white, 4K wide flat keys -->
+        <!-- Keyboard: 12K realistic piano, 7K all-white, 4K-M / 4K-S wide flat keys -->
         <div class="piano-keyboard" :class="`kb-${modeConfig.layoutStyle}`">
           <button
             v-for="wk in whiteKeyItems"
@@ -1139,7 +1139,7 @@ onUnmounted(() => {
   box-shadow: inset 0 8px 16px rgba(22, 163, 74, 0.32), 0 0 18px rgba(74, 222, 128, 0.6);
 }
 
-/* 4K: four wide flat keys with a violet accent */
+/* 4K-M / 4K-S: four wide flat keys with a violet accent */
 .piano-keyboard.kb-flat4 .piano-white-key {
   border-radius: 0 0 12px 12px;
   background: linear-gradient(180deg, #ede9fe 0%, #faf5ff 10%, #ffffff 84%, #ede9fe 96%, #ddd6fe 100%);

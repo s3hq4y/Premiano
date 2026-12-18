@@ -6,8 +6,10 @@ export function loadSettings(): GameSettings {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS)
     if (!raw) return { ...DEFAULT_SETTINGS, keyBindings: [...DEFAULT_SETTINGS.keyBindings] }
     const parsed = JSON.parse(raw) as Partial<GameSettings>
-    const gameMode: GameMode = GAME_MODE_ORDER.includes(parsed.gameMode as GameMode)
-      ? (parsed.gameMode as GameMode)
+    const legacyMode = parsed.gameMode as string | undefined
+    const migratedMode = legacyMode === '4K' ? '4K-M' : legacyMode === '4K-STAIR' ? '4K-S' : legacyMode
+    const gameMode: GameMode = GAME_MODE_ORDER.includes(migratedMode as GameMode)
+      ? (migratedMode as GameMode)
       : DEFAULT_SETTINGS.gameMode
     const expectedKeys = GAME_MODE_CONFIG[gameMode].columnCount
     const keyBindings =

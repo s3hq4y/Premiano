@@ -34,7 +34,7 @@
 
 ## SettingsModal.vue
 
-- 键位编辑器随 `settings.gameMode` 变化：`modeLayout = getModeKeyboardLayout(mode, false)`；12K 为钢琴黑白键布局（黑键按 `offsetMap` 定位在相邻白键间隙），7K / 4K 为等分白键。
+- 键位编辑器随 `settings.gameMode` 变化：`modeLayout = getModeKeyboardLayout(mode, false)`；12K 为钢琴黑白键布局（黑键按 `offsetMap` 定位在相邻白键间隙），7K / 4K-M / 4K-S 为等分白键。
 - 点击键位进入监听，按任意键绑定；与已有键位冲突时自动互换并提示；`Escape` 取消监听或关闭面板。
 - 恢复默认键位：`GAME_MODE_CONFIG[gameMode].defaultKeys`。
 - 速度设置：滑块（`approachTimeMs`）与预设（1100/850/750/550/380ms），实时显示速度评分与像素速度。

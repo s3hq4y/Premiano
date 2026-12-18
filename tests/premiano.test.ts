@@ -210,35 +210,35 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     expect(layout7.map((k) => k.pitchClass)).toEqual(['C', 'D', 'E', 'F', 'G', 'A', 'B'])
   })
 
-  test('4K maps 12 pitch classes into 4 columns and tiles 0..100%', () => {
+  test('4K-M maps 12 pitch classes into 4 columns and tiles 0..100%', () => {
     const expected = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3]
     for (let pc = 0; pc < 12; pc++) {
-      expect(mapPitchClassToColumn('4K', pc)).toBe(expected[pc])
+      expect(mapPitchClassToColumn('4K-M', pc)).toBe(expected[pc])
     }
-    const layout4 = getModeKeyboardLayout('4K', false)
+    const layout4 = getModeKeyboardLayout('4K-M', false)
     expect(layout4.length).toBe(4)
     expect(layout4[0].laneLeftPct).toBe(0)
     expect(layout4[3].laneLeftPct + layout4[3].laneWidthPct).toBeCloseTo(100, 5)
   })
 
-  test('4K-STAIR cycles pitch classes through 4 columns (pc % 4)', () => {
+  test('4K-S cycles pitch classes through 4 columns (pc % 4)', () => {
     const expected = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
     for (let pc = 0; pc < 12; pc++) {
-      expect(mapPitchClassToColumn('4K-STAIR', pc)).toBe(expected[pc])
+      expect(mapPitchClassToColumn('4K-S', pc)).toBe(expected[pc])
     }
-    const layout = getModeKeyboardLayout('4K-STAIR', false)
+    const layout = getModeKeyboardLayout('4K-S', false)
     expect(layout.length).toBe(4)
     expect(layout.map((k) => k.pitchClass)).toEqual(['C', 'C#', 'D', 'D#'])
     expect(layout[0].laneLeftPct).toBe(0)
     expect(layout[3].laneLeftPct + layout[3].laneWidthPct).toBeCloseTo(100, 5)
   })
 
-  test('formatDifficultyName handles 4K-STAIR prefix', () => {
-    expect(formatDifficultyName('[12K] Test', '4K-STAIR')).toBe('[4K-STAIR] Test')
-    expect(formatDifficultyName('[4K-STAIR] Test', '4K-STAIR')).toBe('[4K-STAIR] Test')
+  test('formatDifficultyName handles 4K-S prefix', () => {
+    expect(formatDifficultyName('[12K] Test', '4K-S')).toBe('[4K-S] Test')
+    expect(formatDifficultyName('[4K-S] Test', '4K-S')).toBe('[4K-S] Test')
   })
 
-  test('buildRuntimeChart merges same-column chords in 4K-STAIR', () => {
+  test('buildRuntimeChart merges same-column chords in 4K-S', () => {
     const difficulty: SongDifficulty = {
       id: 'dstair',
       name: '[12K] Stair',
@@ -270,12 +270,12 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
       accuracyChallenge: false, cinema: false, difficultyAdjust: false, difficultyAdjustWindowScale: 1,
       chordLimit: 0, arpeggioAutoMs: 0
     } as ModState
-    const chart = buildRuntimeChart(difficulty, song, '4K-STAIR', mods)
+    const chart = buildRuntimeChart(difficulty, song, '4K-S', mods)
     expect(chart.playerNotes.length).toBe(1)
     expect(chart.playerNotes[0].midiNotes).toEqual([60, 64, 68])
     expect(chart.tapCount).toBe(1)
     expect(chart.autoNotes.length).toBe(0)
-    expect(chart.difficultyName).toBe('[4K-STAIR] Stair')
+    expect(chart.difficultyName).toBe('[4K-S] Stair')
   })
 
   test('mode key bindings fall back to mode defaults when lengths mismatch', () => {
@@ -288,8 +288,8 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
       'k',
       'l'
     ])
-    expect(getModeKeyBindings('4K', ['z', 'x']).length).toBe(4)
-    const modes: GameMode[] = ['4K', '7K', '12K']
+    expect(getModeKeyBindings('4K-M', ['z', 'x']).length).toBe(4)
+    const modes: GameMode[] = ['4K-S', '4K-M', '7K', '12K']
     for (const m of modes) {
       expect(getModeKeyBindings(m, []).length).toBe(getModeKeyboardLayout(m, false).length)
     }
@@ -388,14 +388,14 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     expect(mergeColumnChords([mk('a', 0, 60), mk('b', 40, 72)], 18).length).toBe(2)
   })
 
-  test('buildRuntimeChart merges same-column chords in 4K so one press covers all pitches', () => {
+  test('buildRuntimeChart merges same-column chords in 4K-M so one press covers all pitches', () => {
     const difficulty: SongDifficulty = {
       id: 'd4k',
       name: '[12K] Collapsed',
       mapper: 'test',
       starRating: 3,
       od: 6,
-      // C(0), C#(1), D(2) all map to 4K column 0; E(4) maps to column 1.
+      // C(0), C#(1), D(2) all map to 4K-M column 0; E(4) maps to column 1.
       notes: [mk('c', 0, 60), mk('c#', 5, 61), mk('d', 10, 62)],
       tapCount: 3,
       holdCount: 0
@@ -420,8 +420,8 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
       accuracyChallenge: false, cinema: false, difficultyAdjust: false, difficultyAdjustWindowScale: 1,
       chordLimit: 0, arpeggioAutoMs: 0
     } as ModState
-    const chart = buildRuntimeChart(difficulty, song, '4K', mods)
-    // All three pitch classes (C, C#, D) map to 4K column 0 and merge into one note.
+    const chart = buildRuntimeChart(difficulty, song, '4K-M', mods)
+    // All three pitch classes (C, C#, D) map to 4K-M column 0 and merge into one note.
     expect(chart.playerNotes.length).toBe(1)
     expect(chart.playerNotes[0].midiNotes).toEqual([60, 61, 62])
     expect(chart.tapCount).toBe(1)

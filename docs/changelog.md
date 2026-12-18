@@ -2,11 +2,12 @@
 
 按时间倒序记录主要功能演进。完整提交见 `git log`。
 
-## 未发布 — 4K 楼梯映射模式 (4K-STAIR)
+## 未发布 — 4K-S 楼梯映射模式与 4K 更名
 
-- 新增 `4K-STAIR` 模式：12 个音高类按 `pc % 4` 轮流落入 4 列（C E G# / C# F A / D F# A# / D# G B），与现有 `4K` 相邻三音分组的映射并存。
-- `GameMode`、`GAME_MODE_ORDER`、`GAME_MODE_CONFIG` 增加 `4K-STAIR`（4 列、默认键位 `d f j k`、`layoutStyle: 'flat4'`、`defaultChordLimit: 0`）。
-- `mapPitchClassToColumn` 支持 `4K-STAIR`；`getModeColumnPitchClass` 返回 C/C#/D/D#；`stripModePrefix` 兼容 `[4K-STAIR]` 前缀。
+- 新增 `4K-S` 模式：12 个音高类按 `pc % 4` 轮流落入 4 列（C E G# / C# F A / D F# A# / D# G B），与现有 `4K-M` 相邻三音分组的映射并存。
+- 原 `4K` 分组模式更名为 `4K-M`；模式切换顺序调整为 `4K-S`、`4K-M`、`7K`、`12K`，旧存档中的 `4K` / `4K-STAIR` 自动迁移。
+- `GameMode`、`GAME_MODE_ORDER`、`GAME_MODE_CONFIG` 增加 `4K-S`（4 列、默认键位 `d f j k`、`layoutStyle: 'flat4'`、`defaultChordLimit: 0`）。
+- `mapPitchClassToColumn` 支持 `4K-S`；`getModeColumnPitchClass` 返回 C/C#/D/D#；`stripModePrefix` 兼容 `[4K-S]` 前缀。
 - 选歌页模式说明补充楼梯映射描述。
 - 新增 3 项测试（映射、难度名前缀、同列和弦合并），共 22 项通过。
 
@@ -16,9 +17,9 @@
 - 自动填充音长条在持续期间保持键盘绿光，到点后熄灭；单点仍 140ms 后熄灭。
 - 删除重复的 `.piano-black-key.auto` 规则。
 
-## 7f8e80f — 4K/7K 同列和弦合并
+## 7f8e80f — 4K-M/7K 同列和弦合并
 
-- 修复 4K/7K 模式多个音高类压入同一列后未重新合并、导致一次按键只能命中其中一个其余判 MISS（观感上像自动演奏抢判定）的问题。
+- 修复 4K-M/7K 模式多个音高类压入同一列后未重新合并、导致一次按键只能命中其中一个其余判 MISS（观感上像自动演奏抢判定）的问题。
 - `chartModifier.ts` 新增 `mergeColumnChords(notes, chordWindowMs)`：同列和弦窗口内的音符合并为多音高音符，不修改源数据。
 - `buildRuntimeChart` 在非 12K 模式先执行 `mergeColumnChords` 再执行 `normalizeColumnOverlaps`。
 - 新增两项测试（19 项通过）。
@@ -40,7 +41,7 @@
   - 改用 `buildRuntimeChart`；`autoOnly` 音符在非全自动时只发声并点亮键盘绿色光效 `autoFlashLanes`，不记判定、不点亮轨道、不计入 `totalUnits`。
   - `initRun` 记录 `runtimeDifficultyName / runtimeStarRating / runtimeUnits`。
   - 结算传入模式化 `difficulty`（名称、星级、单点/长条计数）。
-  - 键盘键帽新增 `.auto` 绿色样式（含 7K/4K 覆写）。
+  - 键盘键帽新增 `.auto` 绿色样式（含 7K/4K-M 覆写）。
 - `SongSelectView.vue`：
   - 难度名、星级、单点/长条计数、子难度卡片、`按键数量`、`PLAY` 文案、详情键位预览与说明均按 `settings.gameMode` 与模组实时重算。
   - 移除 `LANES_12K` 直接引用，改用 `GAME_MODE_CONFIG` 与 `getModeKeyboardLayout`。
@@ -52,10 +53,10 @@
 
 ## 193be17 — 多模式与谱面削减
 
-- 新增 4K / 7K / 12K 模式，选曲页左上角切换并持久化；切换时重置键位为新模式默认。
+- 新增 4K-S / 7K / 12K 模式，选曲页左上角切换并持久化；切换时重置键位为新模式默认。
 - 12K 默认最多双押（`defaultChordLimit = 2`），超限音符转自动演奏。
 - 短间隔连续音符自动演奏（默认 100ms，模组可调）。
-- 7K（黑键映射到中间五个白键）、4K（12 音分 4 组）独立键盘样式与键位。
+- 7K（黑键映射到中间五个白键）、4K-M（12 音分 4 组）独立键盘样式与键位。
 - 新增 `chartModifier.ts`：`reduceChords`、`extractAutoArpeggios`、`applyChartModifiers`。
 - `musicTheory.ts` 新增 `mapPitchClassToColumn`、`getModeColumnPitchClass`、`getModeColumnFallbackMidi`、`getModeKeyboardLayout`、`getModeKeyBindings`。
 - `ModSelectView` 新增多押上限与短间隔自动演奏滑杆；`SettingsModal` 随模式切换键位编辑；`storage.ts` 按模式校验键位长度。
