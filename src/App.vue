@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import GameplayView from '@/components/GameplayView.vue'
 import ResultView from '@/components/ResultView.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
+import ModSelectView from '@/components/ModSelectView.vue'
 import SongSelectView from '@/components/SongSelectView.vue'
 import { PLAYER_PROFILE } from '@/config/gameConfig'
 import { getBuiltinSongs } from '@/data/builtinSongs'
@@ -32,6 +33,7 @@ type ScreenMode = 'select' | 'playing' | 'result'
 const sessionStartMs = ref(Date.now())
 const screen = ref<ScreenMode>('select')
 const settingsOpen = ref(false)
+const modsOpen = ref(false)
 const toastMessage = ref<{ text: string; isError: boolean } | null>(null)
 
 const settings = ref<GameSettings>(loadSettings())
@@ -42,7 +44,28 @@ const builtinLibraryError = ref<string | null>(null)
 
 const scores = ref<ScoreRecord[]>(loadScores())
 const playCounts = ref<Record<string, number>>(loadPlayCounts())
-const mods = ref<ModState>({ autoPlay: false, noFail: false, mirror: false })
+const mods = ref<ModState>({
+  autoPlay: false,
+  noFail: false,
+  mirror: false,
+  holdOff: false,
+  halfTime: false,
+  daycore: false,
+  noRelease: false,
+  hardRock: false,
+  suddenDeath: false,
+  perfect: false,
+  doubleTime: false,
+  nightcore: false,
+  fadeIn: false,
+  hidden: false,
+  cover: false,
+  flashlight: false,
+  accuracyChallenge: false,
+  cinema: false,
+  difficultyAdjust: false,
+  difficultyAdjustWindowScale: 1
+})
 
 const allSongs = computed<SongItem[]>(() => {
   return [...builtinSongs.value, ...importedSongs.value].map((s) => ({
@@ -171,7 +194,28 @@ function handleClearAllData() {
   importedSongs.value = []
   scores.value = []
   playCounts.value = {}
-  mods.value = { autoPlay: false, noFail: false, mirror: false }
+  mods.value = {
+    autoPlay: false,
+    noFail: false,
+    mirror: false,
+    holdOff: false,
+    halfTime: false,
+    daycore: false,
+    noRelease: false,
+    hardRock: false,
+    suddenDeath: false,
+    perfect: false,
+    doubleTime: false,
+    nightcore: false,
+    fadeIn: false,
+    hidden: false,
+    cover: false,
+    flashlight: false,
+    accuracyChallenge: false,
+    cinema: false,
+    difficultyAdjust: false,
+    difficultyAdjustWindowScale: 1
+  }
   const fallback = builtinSongs.value[0]
   selectedSongId.value = fallback.id
   selectedDifficultyId.value = fallback.difficulties[0].id
@@ -272,6 +316,7 @@ onMounted(() => {
       @select-song="handleSelectSong"
       @start-play="startPlay"
       @open-settings="settingsOpen = true"
+      @open-mods="modsOpen = true"
       @import-midi-files="handleImportMidiFiles"
       @delete-imported-song="handleDeleteImportedSong"
       @update:mods="mods = $event"
@@ -293,6 +338,13 @@ onMounted(() => {
       :result="lastResult"
       @retry="startPlay"
       @back="screen = 'select'"
+    />
+
+    <ModSelectView
+      v-if="modsOpen"
+      :mods="mods"
+      @update:mods="mods = $event"
+      @close="modsOpen = false"
     />
 
     <SettingsModal

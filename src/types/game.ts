@@ -71,6 +71,23 @@ export interface ModState {
   autoPlay: boolean
   noFail: boolean
   mirror: boolean
+  holdOff: boolean
+  halfTime: boolean
+  daycore: boolean
+  noRelease: boolean
+  hardRock: boolean
+  suddenDeath: boolean
+  perfect: boolean
+  doubleTime: boolean
+  nightcore: boolean
+  fadeIn: boolean
+  hidden: boolean
+  cover: boolean
+  flashlight: boolean
+  accuracyChallenge: boolean
+  cinema: boolean
+  difficultyAdjust: boolean
+  difficultyAdjustWindowScale: number
 }
 
 export interface GameSettings {

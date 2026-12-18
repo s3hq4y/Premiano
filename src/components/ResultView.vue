@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { ArrowLeft, RotateCcw, Trophy } from 'lucide-vue-next'
 import { JUDGMENT_COLORS } from '@/config/gameConfig'
 import type { GameplayResult, JudgmentType } from '@/types/game'
 
-defineProps<{
+const props = defineProps<{
   result: GameplayResult
 }>()
+
+const accuracyChallenge = computed(() => props.result.mods.includes('AccuracyChallenge'))
 
 const emit = defineEmits<{
   (e: 'retry'): void
@@ -24,6 +27,7 @@ const judgmentOrder: JudgmentType[] = ['MAX', '300', '200', '100', '50', 'MISS']
       <header class="res-head">
         <div>
           <span class="res-tag">{{ result.difficulty.name }}</span>
+          <span v-if="!result.passed" class="fail-tag">FAILED</span>
           <h1>{{ result.song.title }}</h1>
           <p>{{ result.song.artist }}</p>
         </div>
@@ -34,8 +38,8 @@ const judgmentOrder: JudgmentType[] = ['MAX', '300', '200', '100', '50', 'MISS']
 
       <div class="res-main">
         <div class="big-score">
-          <span>最终分数</span>
-          <strong>{{ result.score.toLocaleString() }}</strong>
+          <span>{{ accuracyChallenge ? 'Accuracy Challenge · 仅准确率' : '最终分数' }}</span>
+          <strong>{{ accuracyChallenge ? `${result.accuracy.toFixed(2)}%` : result.score.toLocaleString() }}</strong>
         </div>
 
         <div class="sub-metrics">
@@ -118,6 +122,16 @@ const judgmentOrder: JudgmentType[] = ['MAX', '300', '200', '100', '50', 'MISS']
   gap: 16px;
   padding-bottom: 18px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.fail-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+  font-size: 12px;
+  font-weight: 800;
 }
 .res-tag {
   display: inline-block;

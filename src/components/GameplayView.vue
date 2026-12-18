@@ -35,6 +35,7 @@ interface RuntimeNote extends ChartNote {
   holding: boolean
   holdCompleted: boolean
   voiceKey?: string
+  audioDurationMs: number
 }
 
 interface RuntimeBackgroundNote extends ChartNote {
@@ -52,6 +53,45 @@ const emit = defineEmits<{
   (e: 'finish', result: GameplayResult): void
   (e: 'exit'): void
 }>()
+
+const speedRate = computed(() => {
+  if (props.mods.doubleTime || props.mods.nightcore) return 1.5
+  if (props.mods.halfTime || props.mods.daycore) return 0.75
+  return 1
+})
+
+const pitchShift = computed(() => {
+  if (props.mods.nightcore) return 3
+  if (props.mods.daycore) return -3
+  return 0
+})
+
+const windowScale = computed(() => {
+  let scale = 1
+  if (props.mods.hardRock) scale *= 0.75
+  if (props.mods.difficultyAdjust) scale *= props.mods.difficultyAdjustWindowScale
+  return Math.max(0.25, Math.min(2, scale))
+})
+
+const effectiveAuto = computed(() => props.mods.autoPlay || props.mods.cinema)
+const effectiveNoRelease = computed(() => props.mods.noRelease)
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+function shiftMidis(notes: number[]): number[] {
+  const shift = pitchShift.value
+  if (shift === 0) return notes
+  return notes.map((m) => Math.max(21, Math.min(108, m + shift)))
+}
+
+function noteOpacity(headProgress: number): number {
+  if (props.mods.flashlight) return clamp01((headProgress - 0.82) / 0.18)
+  if (props.mods.hidden) return clamp01(1 - (headProgress - 0.7) / 0.3)
+  if (props.mods.fadeIn) return clamp01((headProgress - 0.5) / 0.4)
+  return 1
+}
 
 const isPaused = ref(false)
 const currentTimeMs = ref(0)
@@ -75,10 +115,14 @@ let rafId: number | null = null
 let startPerfMs = 0
 let pausedAtMs = 0
 let finishedEmitted = false
+let finalizing = false
 let seqCounter = 0
 
 const totalUnits = computed(() => {
-  return props.difficulty.notes.reduce((sum, n) => sum + (n.durationMs > 0 ? 2 : 1), 0)
+  return props.difficulty.notes.reduce(
+    (sum, n) => sum + (!props.mods.holdOff && n.durationMs > 0 ? 2 : 1),
+    0
+  )
 })
 
 const totalJudged = computed(() => {
@@ -124,8 +168,10 @@ const score = computed(() => {
   return Math.round((rawScoreSum.value / maxUnits) * 1000000)
 })
 
+const songDurationMs = computed(() => Math.max(1, props.song.durationMs / speedRate.value))
+
 const progressPercent = computed(() => {
-  return Math.min(100, Math.max(0, (currentTimeMs.value / Math.max(1, props.song.durationMs)) * 100))
+  return Math.min(100, Math.max(0, (currentTimeMs.value / songDurationMs.value) * 100))
 })
 
 const keyboardLayout = computed(() => getPianoKeyboardLayout(props.mods.mirror))
@@ -153,20 +199,32 @@ const visibleNotes = ref<
     isHold: boolean
     holding: boolean
     pitchTag: string
+    opacity: number
   }>
 >([])
 
 function initRun() {
   audioEngine.stopAll()
+  const timeScale = 1 / speedRate.value
   runtimeNotes = props.difficulty.notes.map((n) => ({
     ...n,
+    timeMs: n.timeMs * timeScale,
+    midiNotes: shiftMidis(n.midiNotes),
+    audioDurationMs: n.durationMs * timeScale,
+    durationMs: props.mods.holdOff ? 0 : n.durationMs * timeScale,
     hit: false,
     missed: false,
     holding: false,
     holdCompleted: false
   }))
   backgroundNotes = (props.difficulty.backgroundNotes ?? [])
-    .map((n) => ({ ...n, played: false }))
+    .map((n) => ({
+      ...n,
+      timeMs: n.timeMs * timeScale,
+      durationMs: n.durationMs * timeScale,
+      midiNotes: shiftMidis(n.midiNotes),
+      played: false
+    }))
     .sort((a, b) => a.timeMs - b.timeMs)
   combo.value = 0
   maxCombo.value = 0
@@ -185,6 +243,7 @@ function initRun() {
 }
 
 function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
+  if (finishedEmitted && !finalizing) return
   judgmentCounts[type] += 1
 
   if (type === 'MISS') {
@@ -195,22 +254,31 @@ function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
   }
 
   lastJudgment.value = { type, deltaMs, seq: ++seqCounter }
+
+  if (finishedEmitted || finalizing || props.mods.noFail) return
+  if (props.mods.suddenDeath && type === 'MISS') {
+    finishGame(false, true)
+  } else if (props.mods.perfect && type !== 'MAX') {
+    finishGame(false, true)
+  }
 }
 
 function judgeDelta(absDelta: number): JudgmentType {
-  if (absDelta <= JUDGMENT_WINDOWS_MS.MAX) return 'MAX'
-  if (absDelta <= JUDGMENT_WINDOWS_MS['300']) return '300'
-  if (absDelta <= JUDGMENT_WINDOWS_MS['200']) return '200'
-  if (absDelta <= JUDGMENT_WINDOWS_MS['100']) return '100'
-  if (absDelta <= JUDGMENT_WINDOWS_MS['50']) return '50'
+  const w = (type: JudgmentType) => JUDGMENT_WINDOWS_MS[type] * windowScale.value
+  if (absDelta <= w('MAX')) return 'MAX'
+  if (absDelta <= w('300')) return '300'
+  if (absDelta <= w('200')) return '200'
+  if (absDelta <= w('100')) return '100'
+  if (absDelta <= w('50')) return '50'
   return 'MISS'
 }
 
 function handleLanePress(lane: LaneIndex) {
-  if (isPaused.value || props.mods.autoPlay) return
+  if (isPaused.value || effectiveAuto.value) return
   pressedLanes[lane] = true
 
   const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
   let candidate: RuntimeNote | null = null
   let bestAbs = Infinity
 
@@ -218,11 +286,11 @@ function handleLanePress(lane: LaneIndex) {
     if (note.lane !== lane || note.hit || note.missed) continue
     const delta = note.timeMs - nowSongMs
     const abs = Math.abs(delta)
-    if (abs <= JUDGMENT_WINDOWS_MS.MISS && abs < bestAbs) {
+    if (abs <= missWindow && abs < bestAbs) {
       bestAbs = abs
       candidate = note
     }
-    if (note.timeMs - nowSongMs > JUDGMENT_WINDOWS_MS.MISS) break
+    if (note.timeMs - nowSongMs > missWindow) break
   }
 
   if (candidate) {
@@ -230,7 +298,9 @@ function handleLanePress(lane: LaneIndex) {
     const j = judgeDelta(bestAbs)
     candidate.hit = true
     const playDur =
-      candidate.durationMs > 0 ? candidate.durationMs + 180 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+      candidate.audioDurationMs > 0
+        ? candidate.audioDurationMs + 180
+        : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
     candidate.voiceKey = audioEngine.playNotes(
       candidate.midiNotes,
       candidate.velocity,
@@ -243,15 +313,22 @@ function handleLanePress(lane: LaneIndex) {
     }
     recordJudgment(j, deltaMs)
   } else {
-    audioEngine.playNotes([LANES_12K[lane].fallbackMidi], 0.55, 280, `free_${lane}`)
+    audioEngine.playNotes(
+      [Math.max(21, Math.min(108, LANES_12K[lane].fallbackMidi + pitchShift.value))],
+      0.55,
+      280,
+      `free_${lane}`
+    )
   }
 }
 
 function handleLaneRelease(lane: LaneIndex) {
   pressedLanes[lane] = false
-  if (isPaused.value || props.mods.autoPlay) return
+  if (isPaused.value || effectiveAuto.value) return
+  if (effectiveNoRelease.value) return
 
   const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  const w = (type: JudgmentType) => JUDGMENT_WINDOWS_MS[type] * windowScale.value
   for (const note of runtimeNotes) {
     if (note.lane === lane && note.holding && !note.holdCompleted) {
       note.holding = false
@@ -260,9 +337,9 @@ function handleLaneRelease(lane: LaneIndex) {
 
       const endMs = note.timeMs + note.durationMs
       const remaining = endMs - nowSongMs
-      if (remaining <= JUDGMENT_WINDOWS_MS['200']) {
-        recordJudgment(remaining <= JUDGMENT_WINDOWS_MS['300'] ? 'MAX' : '300', Math.round(-remaining))
-      } else if (remaining <= JUDGMENT_WINDOWS_MS.MISS + 90) {
+      if (remaining <= w('200')) {
+        recordJudgment(remaining <= w('300') ? 'MAX' : '300', Math.round(-remaining))
+      } else if (remaining <= w('MISS') + 90) {
         recordJudgment('100', Math.round(-remaining))
       } else {
         recordJudgment('MISS', null)
@@ -288,15 +365,35 @@ function finalizeRemainingNotes() {
   }
 }
 
-function finishGame() {
+function finishGame(passed = true, aborted = false) {
   if (finishedEmitted) return
+  if (!aborted) {
+    finalizing = true
+    finalizeRemainingNotes()
+    finalizing = false
+  }
   finishedEmitted = true
-  finalizeRemainingNotes()
   audioEngine.stopAll()
   const activeMods: string[] = []
   if (props.mods.autoPlay) activeMods.push('AutoPlay')
   if (props.mods.noFail) activeMods.push('NoFail')
   if (props.mods.mirror) activeMods.push('Mirror')
+  if (props.mods.holdOff) activeMods.push('HoldOff')
+  if (props.mods.halfTime) activeMods.push('HalfTime')
+  if (props.mods.daycore) activeMods.push('Daycore')
+  if (props.mods.noRelease) activeMods.push('NoRelease')
+  if (props.mods.hardRock) activeMods.push('HardRock')
+  if (props.mods.suddenDeath) activeMods.push('SuddenDeath')
+  if (props.mods.perfect) activeMods.push('Perfect')
+  if (props.mods.doubleTime) activeMods.push('DoubleTime')
+  if (props.mods.nightcore) activeMods.push('Nightcore')
+  if (props.mods.fadeIn) activeMods.push('FadeIn')
+  if (props.mods.hidden) activeMods.push('Hidden')
+  if (props.mods.cover) activeMods.push('Cover')
+  if (props.mods.flashlight) activeMods.push('Flashlight')
+  if (props.mods.accuracyChallenge) activeMods.push('AccuracyChallenge')
+  if (props.mods.cinema) activeMods.push('Cinema')
+  if (props.mods.difficultyAdjust) activeMods.push('DifficultyAdjust')
 
   emit('finish', {
     song: props.song,
@@ -307,7 +404,7 @@ function finishGame() {
     grade: calculateGrade(accuracy.value, judgmentCounts.MISS > 0),
     judgments: { ...judgmentCounts },
     mods: activeMods,
-    passed: true
+    passed: props.mods.noFail ? true : passed
   })
 }
 
@@ -318,13 +415,16 @@ function tick(nowPerf: number) {
     const approach = props.settings.approachTimeMs
     const judgeTime = elapsed - props.settings.audioOffsetMs
 
+    const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
     for (const note of runtimeNotes) {
-      if (props.mods.autoPlay) {
+      if (effectiveAuto.value) {
         if (!note.hit && judgeTime >= note.timeMs) {
           note.hit = true
           pressedLanes[note.lane] = true
           const playDur =
-            note.durationMs > 0 ? note.durationMs + 160 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+            note.audioDurationMs > 0
+              ? note.audioDurationMs + 160
+              : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
           note.voiceKey = audioEngine.playNotes(
             note.midiNotes,
             note.velocity,
@@ -348,7 +448,7 @@ function tick(nowPerf: number) {
           recordJudgment('MAX', 0)
         }
       } else {
-        if (!note.hit && !note.missed && judgeTime - note.timeMs > JUDGMENT_WINDOWS_MS.MISS) {
+        if (!note.hit && !note.missed && judgeTime - note.timeMs > missWindow) {
           note.missed = true
           recordJudgment('MISS', null)
           if (note.durationMs > 0) {
@@ -363,6 +463,8 @@ function tick(nowPerf: number) {
         }
       }
     }
+
+    if (finishedEmitted) return
 
     for (const bg of backgroundNotes) {
       if (bg.played) continue
@@ -406,16 +508,18 @@ function tick(nowPerf: number) {
         tailProgress,
         isHold: note.durationMs > 0,
         holding: note.holding,
-        pitchTag: note.midiNotes.map(midiToNoteName).join('+')
+        pitchTag: note.midiNotes.map(midiToNoteName).join('+'),
+        opacity: noteOpacity(headProgress)
       })
     }
     visibleNotes.value = nextVisible
 
-    if (elapsed >= props.song.durationMs) {
+    if (elapsed >= songDurationMs.value) {
       finishGame()
       return
     }
   }
+  if (finishedEmitted) return
   rafId = window.requestAnimationFrame(tick)
 }
 
@@ -466,8 +570,8 @@ function onKeyUp(e: KeyboardEvent) {
 onMounted(() => {
   initRun()
   void audioEngine.unlock().then(() => {
-    const chartMidis = props.difficulty.notes.flatMap((n) => n.midiNotes)
-    const fallbackMidis = LANES_12K.map((l) => l.fallbackMidi)
+    const chartMidis = props.difficulty.notes.flatMap((n) => shiftMidis(n.midiNotes))
+    const fallbackMidis = shiftMidis(LANES_12K.map((l) => l.fallbackMidi))
     audioEngine.prewarmNotes([...chartMidis, ...fallbackMidis])
   })
   window.addEventListener('keydown', onKeyDown)
@@ -484,7 +588,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="gameplay-root">
+  <div class="gameplay-root" :class="{ cinema: mods.cinema }">
     <div class="gp-bg" :style="{ backgroundImage: `url(${song.coverSvgDataUrl})` }" />
     <div class="gp-dim" />
 
@@ -497,7 +601,7 @@ onUnmounted(() => {
           <div class="hud-title">{{ song.title }}</div>
           <div class="hud-sub">
             {{ difficulty.name }} · 下落用时 <strong>{{ settings.approachTimeMs }}ms</strong>
-            <span v-if="mods.autoPlay" class="auto-pill">AUTOPLAY</span>
+            <span v-if="effectiveAuto" class="auto-pill">AUTOPLAY</span>
           </div>
         </div>
       </div>
@@ -507,12 +611,12 @@ onUnmounted(() => {
           <div class="progress-fill" :style="{ width: `${progressPercent}%` }" />
         </div>
         <div class="time-readout">
-          {{ formatDurationMs(currentTimeMs) }} / {{ formatDurationMs(song.durationMs) }}
+          {{ formatDurationMs(currentTimeMs) }} / {{ formatDurationMs(songDurationMs) }}
         </div>
       </div>
 
       <div class="hud-right">
-        <div class="score-box">{{ score.toString().padStart(7, '0') }}</div>
+        <div v-if="!mods.accuracyChallenge" class="score-box">{{ score.toString().padStart(7, '0') }}</div>
         <div class="acc-box">{{ accuracy.toFixed(2) }}%</div>
       </div>
     </header>
@@ -544,7 +648,8 @@ onUnmounted(() => {
                   left: `${note.leftPct}%`,
                   width: `${note.widthPct}%`,
                   top: `${Math.max(-5, note.tailProgress * 100)}%`,
-                  height: `${Math.max(0, (Math.min(1.02, note.headProgress) - Math.max(-0.05, note.tailProgress)) * 100)}%`
+                  height: `${Math.max(0, (Math.min(1.02, note.headProgress) - Math.max(-0.05, note.tailProgress)) * 100)}%`,
+                  opacity: note.opacity
                 }"
               />
               <div
@@ -553,13 +658,16 @@ onUnmounted(() => {
                 :style="{
                   left: `${note.leftPct}%`,
                   width: `${note.widthPct}%`,
-                  top: `${note.headProgress * 100}%`
+                  top: `${note.headProgress * 100}%`,
+                  opacity: note.opacity
                 }"
               >
                 <span v-if="settings.showNotePitchTag" class="note-pitch">{{ note.pitchTag }}</span>
               </div>
             </template>
           </div>
+
+          <div v-if="mods.cover" class="cover-overlay" />
 
           <div class="center-feedback" v-if="combo > 0 || lastJudgment">
             <div v-if="combo > 0" class="combo-num">{{ combo }}</div>
@@ -749,6 +857,24 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+.cover-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 42%;
+  background: linear-gradient(180deg, transparent 0%, rgba(2, 6, 15, 0.94) 48%, #02060f 100%);
+  pointer-events: none;
+  z-index: 6;
+}
+.gameplay-root.cinema .gp-hud,
+.gameplay-root.cinema .notes-layer,
+.gameplay-root.cinema .center-feedback {
+  display: none;
+}
+.gameplay-root.cinema .stage-wrap {
+  padding-top: 12px;
 }
 .note-head {
   position: absolute;

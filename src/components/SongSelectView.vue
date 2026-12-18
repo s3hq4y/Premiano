@@ -46,6 +46,7 @@ const emit = defineEmits<{
   (e: 'selectSong', songId: string, difficultyId?: string): void
   (e: 'startPlay'): void
   (e: 'openSettings'): void
+  (e: 'openMods'): void
   (e: 'importMidiFiles', files: FileList): void
   (e: 'deleteImportedSong', songId: string): void
   (e: 'update:mods', mods: ModState): void
@@ -57,7 +58,6 @@ const maxStarFilter = ref(10)
 const sourceFilter = ref<'all' | 'builtin' | 'imported'>('all')
 const sortBy = ref<'default' | 'star' | 'bpm' | 'title'>('default')
 const activeTab = ref<'leaderboard' | 'details'>('leaderboard')
-const showModMenu = ref(false)
 const isDraggingFile = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const nowTick = ref(Date.now())
@@ -231,8 +231,24 @@ const speedRating = computed(() => approachMsToSpeedRating(props.settings.approa
 const activeModLabels = computed(() => {
   const list: string[] = []
   if (props.mods.autoPlay) list.push('AUTO')
+  if (props.mods.cinema) list.push('CINEMA')
   if (props.mods.noFail) list.push('NF')
   if (props.mods.mirror) list.push('MR')
+  if (props.mods.holdOff) list.push('HOLD OFF')
+  if (props.mods.halfTime) list.push('HT')
+  if (props.mods.daycore) list.push('DC')
+  if (props.mods.doubleTime) list.push('DT')
+  if (props.mods.nightcore) list.push('NC')
+  if (props.mods.noRelease) list.push('NR')
+  if (props.mods.hardRock) list.push('HR')
+  if (props.mods.suddenDeath) list.push('SD')
+  if (props.mods.perfect) list.push('PF')
+  if (props.mods.fadeIn) list.push('FI')
+  if (props.mods.hidden) list.push('HD')
+  if (props.mods.cover) list.push('COVER')
+  if (props.mods.flashlight) list.push('FL')
+  if (props.mods.accuracyChallenge) list.push('ACC')
+  if (props.mods.difficultyAdjust) list.push('DA')
   return list
 })
 
@@ -318,9 +334,6 @@ function resetFilters() {
   page.value = 1
 }
 
-function toggleMod(key: keyof ModState) {
-  emit('update:mods', { ...props.mods, [key]: !props.mods[key] })
-}
 </script>
 <template>
   <div
@@ -649,25 +662,11 @@ function toggleMod(key: keyof ModState) {
         </button>
 
         <div class="mod-anchor">
-          <button class="dock-btn" :class="{ active: activeModLabels.length > 0 }" @click="showModMenu = !showModMenu">
+          <button class="dock-btn" :class="{ active: activeModLabels.length > 0 }" @click="emit('openMods')">
             <SlidersHorizontal :size="16" />
             <span>模组 {{ activeModLabels.length ? `(${activeModLabels.join(',')})` : '' }}</span>
           </button>
 
-          <div v-if="showModMenu" class="mod-popover">
-            <button class="mod-option" :class="{ on: mods.autoPlay }" @click="toggleMod('autoPlay')">
-              <strong>AutoPlay (自动演奏)</strong>
-              <span>自动按准全部音符，试听完整曲目</span>
-            </button>
-            <button class="mod-option" :class="{ on: mods.noFail }" @click="toggleMod('noFail')">
-              <strong>NoFail (不败模式)</strong>
-              <span>失误不会中断演奏</span>
-            </button>
-            <button class="mod-option" :class="{ on: mods.mirror }" @click="toggleMod('mirror')">
-              <strong>Mirror (镜像轨道)</strong>
-              <span>左右翻转 12 条轨道位置</span>
-            </button>
-          </div>
         </div>
 
         <button class="dock-btn" @click="pickRandomSong">
