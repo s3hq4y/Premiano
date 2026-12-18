@@ -6,9 +6,11 @@ export interface ChartModifierOptions {
   chordWindowMs: number
   /** Notes whose gap to the previous note is below this become auto-played. 0 = off. */
   arpeggioThresholdMs: number
-  /** Quarter-note duration derived from BPM; at least one player note is kept per beat. */
+  /** Quarter-note duration derived from BPM; at least one player note is kept per 16th note. */
   beatMs: number
 }
+
+const ARPEGGIO_SUBDIVISION = 4
 
 export interface ChartModifierResult {
   playerNotes: ChartNote[]
@@ -76,7 +78,7 @@ export function extractAutoArpeggios(
   const sorted = [...notes].sort((a, b) => a.timeMs - b.timeMs)
   const player: ChartNote[] = []
   const auto: ChartNote[] = []
-  const beat = beatMs > 0 ? beatMs : 500
+  const beat = (beatMs > 0 ? beatMs : 500) / ARPEGGIO_SUBDIVISION
   let prevTime: number | null = null
   let lastPlayerTime: number | null = null
   for (const n of sorted) {
@@ -86,8 +88,8 @@ export function extractAutoArpeggios(
       lastPlayerTime = n.timeMs
     } else {
       const sincePlayer = lastPlayerTime === null ? Infinity : n.timeMs - lastPlayerTime
-      // Keep at least one player note per quarter-note beat, and preserve chord
-      // mates that fall inside the chord tolerance window.
+      // Keep at least one player note per 16th note, and preserve chord mates
+      // that fall inside the chord tolerance window.
       if (sincePlayer >= beat || sincePlayer <= Math.max(0, chordToleranceMs)) {
         player.push(n)
         lastPlayerTime = n.timeMs

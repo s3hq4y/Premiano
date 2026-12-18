@@ -255,15 +255,15 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     expect(reduceChords(notes, 3, 18).removed.length).toBe(0)
   })
 
-  test('extractAutoArpeggios keeps one player note per beat in dense runs', () => {
+  test('extractAutoArpeggios keeps one player note per 16th note in dense runs', () => {
     const notes: ChartNote[] = []
     for (let i = 0; i <= 20; i++) {
       notes.push(mk(`n${i}`, i * 50, 60 + (i % 12)))
     }
+    // 120 BPM -> quarter 500ms -> 16th 125ms. Player notes at 0,150,300,...,900.
     const { player, auto } = extractAutoArpeggios(notes, 100, 500)
-    // t=0 player, then 50..450 auto (9), t=500 player, 550..950 auto (9), t=1000 player
-    expect(player.map((n) => n.timeMs)).toEqual([0, 500, 1000])
-    expect(auto.length).toBe(18)
+    expect(player.map((n) => n.timeMs)).toEqual([0, 150, 300, 450, 600, 750, 900])
+    expect(auto.length).toBe(14)
   })
 
   test('extractAutoArpeggios disabled when threshold is 0', () => {
