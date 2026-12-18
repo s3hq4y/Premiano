@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { RotateCcw, Volume2, X, Keyboard, Gauge } from 'lucide-vue-next'
+import { RotateCcw, Volume2, X, Keyboard, Gauge, Trash2 } from 'lucide-vue-next'
 import { DEFAULT_SETTINGS, LANES_12K, SCROLL_CONFIG } from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
 import type { GameSettings, LaneIndex } from '@/types/game'
@@ -13,7 +13,19 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'update:settings', next: GameSettings): void
+  (e: 'clearData'): void
 }>()
+
+const confirmClear = ref(false)
+
+function requestClearData() {
+  if (!confirmClear.value) {
+    confirmClear.value = true
+    return
+  }
+  confirmClear.value = false
+  emit('clearData')
+}
 
 const listeningLane = ref<LaneIndex | null>(null)
 const conflictMessage = ref<string>('')
@@ -274,6 +286,20 @@ onUnmounted(() => {
             />
             <span>在音符上标注原始 MIDI 音高 (如 C4 / D#5)</span>
           </label>
+        </section>
+
+        <!-- Data Management Section -->
+        <section class="section-card danger-zone">
+          <div class="section-head">
+            <div>
+              <h3>数据管理</h3>
+              <p class="hint">清空本地全部数据：键位与速度设置、导入的 MIDI 曲目、排行榜成绩与游玩次数。此操作不可恢复。</p>
+            </div>
+            <button class="clear-btn" :class="{ confirming: confirmClear }" @click="requestClearData">
+              <Trash2 :size="14" />
+              {{ confirmClear ? '再次点击确认清空' : '清空全部数据' }}
+            </button>
+          </div>
         </section>
       </div>
     </div>
@@ -627,6 +653,36 @@ onUnmounted(() => {
   accent-color: var(--accent-pink);
   width: 15px;
   height: 15px;
+}
+
+.danger-zone {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.15);
+  color: #fda4af;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.clear-btn:hover {
+  background: rgba(244, 63, 94, 0.3);
+  color: #fff;
+}
+
+.clear-btn.confirming {
+  background: #f43f5e;
+  border-color: #fda4af;
+  color: #fff;
 }
 
 </style>

@@ -119,6 +119,8 @@ const difficultyScores = computed(() => {
 
 const personalBest = computed(() => difficultyScores.value[0] ?? null)
 
+const personalBestRank = computed(() => (personalBest.value ? 1 : null))
+
 const bestGradeByDiff = computed(() => {
   const map = new Map<string, string>()
   for (const s of props.scores) {
@@ -205,6 +207,13 @@ function stepApproachTime(deltaMs: number) {
     Math.min(SCROLL_CONFIG.MAX_APPROACH_MS, props.settings.approachTimeMs + deltaMs)
   )
   emit('updateApproachMs', next)
+}
+
+function resetFilters() {
+  searchQuery.value = ''
+  maxStarFilter.value = 10
+  sourceFilter.value = 'all'
+  sortBy.value = 'default'
 }
 
 function toggleMod(key: keyof ModState) {
@@ -363,17 +372,27 @@ function toggleMod(key: keyof ModState) {
               </div>
             </div>
 
-            <div class="personal-best-bar">
-              <span class="pb-label">个人最佳</span>
-              <template v-if="personalBest">
-                <strong>{{ personalBest.maxCombo }}x</strong>
-                <span>{{ personalBest.accuracy.toFixed(2) }}%</span>
-                <strong class="pb-score">{{ personalBest.score.toLocaleString() }}</strong>
-                <span class="grade-badge" :class="`grade-${personalBest.grade}`">{{ personalBest.grade }}</span>
-              </template>
-              <template v-else>
-                <span class="pb-none">暂无记录 — 等待首战刷新</span>
-              </template>
+            <div class="pb-wrap">
+              <div class="pb-heading">
+                个人最佳 ({{ personalBestRank ?? '—' }} / {{ Math.max(difficultyScores.length, 1) }})
+              </div>
+              <div class="personal-best-bar">
+                <template v-if="personalBest">
+                  <span class="pb-rank">#{{ personalBestRank }}</span>
+                  <div class="rank-avatar pb-avatar">{{ personalBest.playerName[0] }}</div>
+                  <div class="rank-player">
+                    <div class="p-name">{{ personalBest.playerName }}</div>
+                    <div class="p-sub">{{ personalBest.mods.length ? personalBest.mods.join(' · ') : 'Standard' }}</div>
+                  </div>
+                  <div class="rank-metric"><span>最大连击</span><strong>{{ personalBest.maxCombo }}x</strong></div>
+                  <div class="rank-metric"><span>准确率</span><strong>{{ personalBest.accuracy.toFixed(2) }}%</strong></div>
+                  <strong class="pb-score">{{ personalBest.score.toLocaleString() }}</strong>
+                  <span class="grade-badge" :class="`grade-${personalBest.grade}`">{{ personalBest.grade }}</span>
+                </template>
+                <template v-else>
+                  <span class="pb-none">暂无记录 — 等待首战刷新</span>
+                </template>
+              </div>
             </div>
           </template>
 
@@ -400,16 +419,19 @@ function toggleMod(key: keyof ModState) {
       <section class="right-panel">
         <div class="search-panel">
           <div class="search-box">
+            <input v-model="searchQuery" type="text" placeholder="搜索......" />
             <Search :size="16" class="search-ico" />
-            <input v-model="searchQuery" type="text" placeholder="搜索曲名、曲师或难度..." />
-            <span class="match-count">{{ filteredSongs.length }} 个匹配项</span>
           </div>
+          <div class="match-count">{{ filteredSongs.length }} 个匹配项</div>
 
-          <div class="star-filter-row">
+          <div class="star-filter-block">
             <span class="filter-lbl">难度星级</span>
-            <span class="star-num">0.0</span>
-            <input v-model.number="maxStarFilter" type="range" min="1" max="10" step="0.5" class="rainbow-slider" />
-            <span class="star-num">{{ maxStarFilter >= 10 ? '∞' : maxStarFilter.toFixed(1) }}</span>
+            <div class="star-filter-row">
+              <span class="star-num">0.0</span>
+              <input v-model.number="maxStarFilter" type="range" min="1" max="10" step="0.5" class="rainbow-slider" />
+              <span class="star-num">{{ maxStarFilter >= 10 ? '∞' : maxStarFilter.toFixed(1) }}</span>
+              <button class="reset-filter-btn" @click="resetFilters">重置筛选</button>
+            </div>
           </div>
 
           <div class="dropdown-row">
@@ -632,7 +654,7 @@ function toggleMod(key: keyof ModState) {
   background: rgba(244, 63, 94, 0.15); color: #fda4af; font-size: 11px; cursor: pointer;
 }
 .song-title {
-  margin: 0; font-size: 24px; font-weight: 800; line-height: 1.15;
+  margin: 0; font-size: 28px; font-weight: 800; line-height: 1.15;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .song-artist { margin: 3px 0 8px; font-size: 14px; color: #cbd5e1; }
@@ -672,6 +694,7 @@ function toggleMod(key: keyof ModState) {
   display: grid; grid-template-columns: 32px 30px 1fr auto auto auto 36px; align-items: center; gap: 10px;
   padding: 7px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.06);
 }
+.rank-row:first-child { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.24); }
 .rank-idx { font-size: 13px; font-weight: 800; color: #cbd5e1; }
 .rank-avatar {
   width: 28px; height: 28px; border-radius: 6px; background: linear-gradient(135deg, #38bdf8, #818cf8);
@@ -684,18 +707,24 @@ function toggleMod(key: keyof ModState) {
 .rank-score { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .grade-badge {
   width: 34px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
-  font-weight: 900; font-size: 12px; color: #090d16; background: #f472b6;
+  font-weight: 900; font-size: 12px; color: #1e1033; background: linear-gradient(135deg, #ff9ecd, #c084fc);
 }
-.grade-SS, .grade-S { background: #fde047; }
-.grade-A { background: #a3e635; }
-.grade-B { background: #38bdf8; }
+.grade-SS { background: linear-gradient(135deg, #ff9ecd, #c084fc); color: #1e1033; }
+.grade-S { background: #fde047; color: #090d16; }
+.grade-A { background: #a3e635; color: #090d16; }
+.grade-B { background: #38bdf8; color: #090d16; }
+.grade-C { background: #fb923c; color: #090d16; }
+.grade-D { background: #f43f5e; color: #fff; }
+.pb-wrap { margin-top: 8px; }
+.pb-heading { font-size: 11px; font-weight: 700; color: #cbd5e1; margin-bottom: 4px; padding-left: 2px; }
 .personal-best-bar {
-  margin-top: 8px; padding: 9px 12px; border-radius: 9px;
-  background: linear-gradient(90deg, rgba(163, 230, 53, 0.2), rgba(56, 189, 248, 0.16));
-  border: 1px solid rgba(163, 230, 53, 0.4); display: flex; align-items: center; gap: 12px; font-size: 13px;
+  padding: 9px 12px; border-radius: 10px;
+  background: rgba(163, 230, 53, 0.16);
+  border: 1px solid rgba(163, 230, 53, 0.45); display: flex; align-items: center; gap: 12px; font-size: 13px;
 }
-.pb-label { font-weight: 800; color: #bef264; }
-.pb-score { margin-left: auto; font-size: 16px; }
+.pb-rank { font-size: 13px; font-weight: 900; color: #bef264; }
+.pb-avatar { width: 26px; height: 26px; border-radius: 6px; }
+.pb-score { margin-left: auto; font-size: 18px; font-variant-numeric: tabular-nums; }
 .pb-none { color: #cbd5e1; font-size: 12px; }
 .empty-ranks {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -715,14 +744,22 @@ function toggleMod(key: keyof ModState) {
   border-radius: 12px; padding: 10px 12px; backdrop-filter: blur(10px); display: flex; flex-direction: column; gap: 8px;
 }
 .search-box {
-  display: flex; align-items: center; gap: 8px; background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; padding: 6px 10px;
+  display: flex; align-items: center; gap: 8px; background: rgba(8, 11, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; padding: 9px 12px;
 }
-.search-ico { color: var(--text-muted); }
-.search-box input { flex: 1; background: none; border: none; color: #fff; outline: none; font-size: 13px; }
-.match-count { font-size: 11px; color: #facc15; }
-.star-filter-row { display: flex; align-items: center; gap: 8px; font-size: 11px; }
-.filter-lbl { color: var(--text-muted); }
+.search-ico { color: #e2e8f0; order: 2; }
+.search-box input { flex: 1; background: none; border: none; color: #fff; outline: none; font-size: 14px; order: 1; }
+.search-box input::placeholder { color: #94a3b8; }
+.match-count { font-size: 11px; color: #facc15; margin-top: -4px; padding-left: 2px; }
+.star-filter-block { display: flex; flex-direction: column; gap: 4px; }
+.star-filter-row { display: flex; align-items: center; gap: 8px; font-size: 11px; background: rgba(255,255,255,0.06); border-radius: 8px; padding: 5px 8px; }
+.filter-lbl { color: #cbd5e1; font-size: 11px; }
+.star-num { font-variant-numeric: tabular-nums; font-weight: 700; }
+.reset-filter-btn {
+  flex-shrink: 0; padding: 3px 10px; border-radius: 6px; border: 1px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.22); color: #bae6fd; font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.reset-filter-btn:hover { background: rgba(56, 189, 248, 0.38); color: #fff; }
 .rainbow-slider {
   flex: 1; height: 7px; border-radius: 999px;
   background: linear-gradient(90deg, #38bdf8, #4ade80, #facc15, #fb923c, #ec4899, #a855f7);
@@ -749,6 +786,10 @@ function toggleMod(key: keyof ModState) {
 }
 .song-card:hover { transform: translateX(-6px); border-color: rgba(255, 255, 255, 0.4); }
 .song-card.selected { transform: translateX(-12px); border-color: #fff; background: #f8fafc; color: #0f172a; }
+.song-card.selected::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; z-index: 3;
+  background: #a3e635; border-radius: 12px 0 0 12px;
+}
 .card-bg { position: absolute; inset: 0; background-size: cover; background-position: center; opacity: 0.45; }
 .song-card.selected .card-bg { opacity: 0.18; }
 .card-overlay {
@@ -791,9 +832,9 @@ function toggleMod(key: keyof ModState) {
 }
 .dock-left { display: flex; align-items: center; gap: 10px; }
 .dock-btn {
-  display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px;
-  border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 46px; padding: 0 18px;
+  border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 11px; font-weight: 700; cursor: pointer;
 }
 .dock-btn:hover { background: rgba(255, 255, 255, 0.15); }
 .dock-btn.active { border-color: var(--accent-cyan); background: rgba(56, 189, 248, 0.22); }

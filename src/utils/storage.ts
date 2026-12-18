@@ -68,6 +68,13 @@ export function loadPlayCounts(): Record<string, number> {
   }
 }
 
+export function clearAllStoredData(): void {
+  localStorage.removeItem(STORAGE_KEYS.SETTINGS)
+  localStorage.removeItem(STORAGE_KEYS.IMPORTED_SONGS)
+  localStorage.removeItem(STORAGE_KEYS.SCORES)
+  localStorage.removeItem(STORAGE_KEYS.PLAY_COUNTS)
+}
+
 export function incrementPlayCount(songId: string): Record<string, number> {
   const counts = loadPlayCounts()
   counts[songId] = (counts[songId] ?? 0) + 1

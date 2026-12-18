@@ -50,7 +50,6 @@ const emit = defineEmits<{
 
 const isPaused = ref(false)
 const currentTimeMs = ref(0)
-const score = ref(0)
 const combo = ref(0)
 const maxCombo = ref(0)
 const lastJudgment = ref<{ type: JudgmentType; deltaMs: number | null; seq: number } | null>(null)
@@ -69,9 +68,6 @@ let runtimeNotes: RuntimeNote[] = []
 let rafId: number | null = null
 let startPerfMs = 0
 let pausedAtMs = 0
-let totalJudged = 0
-let accWeightSum = 0
-let rawScoreSum = 0
 let finishedEmitted = false
 let seqCounter = 0
 
@@ -79,9 +75,47 @@ const totalUnits = computed(() => {
   return props.difficulty.notes.reduce((sum, n) => sum + (n.durationMs > 0 ? 2 : 1), 0)
 })
 
+const totalJudged = computed(() => {
+  return (
+    judgmentCounts.MAX +
+    judgmentCounts['300'] +
+    judgmentCounts['200'] +
+    judgmentCounts['100'] +
+    judgmentCounts['50'] +
+    judgmentCounts.MISS
+  )
+})
+
+const accWeightSum = computed(() => {
+  return (
+    judgmentCounts.MAX * JUDGMENT_ACC_WEIGHT.MAX +
+    judgmentCounts['300'] * JUDGMENT_ACC_WEIGHT['300'] +
+    judgmentCounts['200'] * JUDGMENT_ACC_WEIGHT['200'] +
+    judgmentCounts['100'] * JUDGMENT_ACC_WEIGHT['100'] +
+    judgmentCounts['50'] * JUDGMENT_ACC_WEIGHT['50'] +
+    judgmentCounts.MISS * JUDGMENT_ACC_WEIGHT.MISS
+  )
+})
+
+const rawScoreSum = computed(() => {
+  return (
+    judgmentCounts.MAX * JUDGMENT_SCORE_WEIGHT.MAX +
+    judgmentCounts['300'] * JUDGMENT_SCORE_WEIGHT['300'] +
+    judgmentCounts['200'] * JUDGMENT_SCORE_WEIGHT['200'] +
+    judgmentCounts['100'] * JUDGMENT_SCORE_WEIGHT['100'] +
+    judgmentCounts['50'] * JUDGMENT_SCORE_WEIGHT['50'] +
+    judgmentCounts.MISS * JUDGMENT_SCORE_WEIGHT.MISS
+  )
+})
+
 const accuracy = computed(() => {
-  if (totalJudged === 0) return 100
-  return Number(((accWeightSum / totalJudged) * 100).toFixed(2))
+  if (totalJudged.value === 0) return 100
+  return Number(((accWeightSum.value / totalJudged.value) * 100).toFixed(2))
+})
+
+const score = computed(() => {
+  const maxUnits = Math.max(1, totalUnits.value)
+  return Math.round((rawScoreSum.value / maxUnits) * 1000000)
 })
 
 const progressPercent = computed(() => {
@@ -125,12 +159,8 @@ function initRun() {
     holding: false,
     holdCompleted: false
   }))
-  score.value = 0
   combo.value = 0
   maxCombo.value = 0
-  totalJudged = 0
-  accWeightSum = 0
-  rawScoreSum = 0
   lastJudgment.value = null
   finishedEmitted = false
   judgmentCounts.MAX = 0
@@ -147,9 +177,6 @@ function initRun() {
 
 function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
   judgmentCounts[type] += 1
-  totalJudged += 1
-  accWeightSum += JUDGMENT_ACC_WEIGHT[type]
-  rawScoreSum += JUDGMENT_SCORE_WEIGHT[type]
 
   if (type === 'MISS') {
     combo.value = 0
@@ -158,8 +185,6 @@ function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
     if (combo.value > maxCombo.value) maxCombo.value = combo.value
   }
 
-  const maxUnits = Math.max(1, totalUnits.value)
-  score.value = Math.round((rawScoreSum / maxUnits) * 1000000)
   lastJudgment.value = { type, deltaMs, seq: ++seqCounter }
 }
 
@@ -237,9 +262,27 @@ function handleLaneRelease(lane: LaneIndex) {
   }
 }
 
+function finalizeRemainingNotes() {
+  for (const note of runtimeNotes) {
+    if (!note.hit && !note.missed) {
+      note.missed = true
+      recordJudgment('MISS', null)
+      if (note.durationMs > 0) {
+        note.holdCompleted = true
+        recordJudgment('MISS', null)
+      }
+    } else if (note.hit && note.holding && !note.holdCompleted) {
+      note.holding = false
+      note.holdCompleted = true
+      recordJudgment('MISS', null)
+    }
+  }
+}
+
 function finishGame() {
   if (finishedEmitted) return
   finishedEmitted = true
+  finalizeRemainingNotes()
   audioEngine.stopAll()
   const activeMods: string[] = []
   if (props.mods.autoPlay) activeMods.push('AutoPlay')

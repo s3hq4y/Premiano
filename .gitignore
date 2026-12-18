@@ -3,3 +3,4 @@ dist
 .vite
 *.local
 PLAN.md
+.incontrol/

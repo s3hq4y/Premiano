@@ -144,9 +144,12 @@ const judgmentOrder: JudgmentType[] = ['MAX', '300', '200', '100', '50', 'MISS']
   background: #f472b6;
   box-shadow: 0 0 28px rgba(244, 114, 182, 0.55);
 }
-.grade-circle.g-SS, .grade-circle.g-S { background: #fde047; box-shadow: 0 0 28px rgba(253, 224, 71, 0.55); }
+.grade-circle.g-SS { background: linear-gradient(135deg, #ff9ecd, #c084fc); box-shadow: 0 0 28px rgba(255, 102, 170, 0.55); color: #1e1033; }
+.grade-circle.g-S { background: #fde047; box-shadow: 0 0 28px rgba(253, 224, 71, 0.55); }
 .grade-circle.g-A { background: #a3e635; box-shadow: 0 0 28px rgba(163, 230, 53, 0.55); }
 .grade-circle.g-B { background: #38bdf8; }
+.grade-circle.g-C { background: #fb923c; }
+.grade-circle.g-D { background: #f43f5e; color: #fff; }
 .res-main { padding: 20px 0; display: flex; flex-direction: column; gap: 16px; }
 .big-score {
   display: flex;

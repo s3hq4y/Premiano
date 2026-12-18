@@ -10,6 +10,7 @@ import { audioEngine } from '@/engine/audioEngine'
 import { parseMidiFileToSong } from '@/engine/midiImporter'
 import type { GameSettings, GameplayResult, ModState, ScoreRecord, SongItem } from '@/types/game'
 import {
+  clearAllStoredData,
   incrementPlayCount,
   loadImportedSongs,
   loadPlayCounts,
@@ -124,6 +125,19 @@ function handleDeleteImportedSong(songId: string) {
   showToast('已移除导入曲目')
 }
 
+function handleClearAllData() {
+  clearAllStoredData()
+  settings.value = loadSettings()
+  importedSongs.value = []
+  scores.value = []
+  playCounts.value = {}
+  mods.value = { autoPlay: false, noFail: false, mirror: false }
+  selectedSongId.value = builtinSongs[0].id
+  selectedDifficultyId.value = builtinSongs[0].difficulties[0].id
+  audioEngine.setMasterVolume(settings.value.masterVolume)
+  showToast('已清空全部本地数据')
+}
+
 function startPlay() {
   void audioEngine.unlock()
   playCounts.value = incrementPlayCount(activeSong.value.id)
@@ -197,6 +211,7 @@ onMounted(() => {
       :settings="settings"
       @close="settingsOpen = false"
       @update:settings="handleUpdateSettings"
+      @clear-data="handleClearAllData"
     />
 
     <div v-if="toastMessage" class="toast-banner" :class="{ error: toastMessage.isError }">
