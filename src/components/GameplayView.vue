@@ -435,8 +435,12 @@ function onKeyUp(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  void audioEngine.unlock()
   initRun()
+  void audioEngine.unlock().then(() => {
+    const chartMidis = props.difficulty.notes.flatMap((n) => n.midiNotes)
+    const fallbackMidis = LANES_12K.map((l) => l.fallbackMidi)
+    audioEngine.prewarmNotes([...chartMidis, ...fallbackMidis])
+  })
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
   rafId = window.requestAnimationFrame(tick)

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Midi } from '@tonejs/midi'
 import { getBuiltinSongs } from '../src/data/builtinSongs'
 import { parseMidiFileToSong } from '../src/engine/midiImporter'
+import { generateHallImpulseChannels, synthesizePianoNoteSamples } from '../src/engine/pianoSynth'
 import { getPianoKeyboardLayout } from '../src/utils/musicTheory'
 
 describe('Premiano 12K core logic', () => {
@@ -62,5 +63,43 @@ describe('Premiano 12K core logic', () => {
       }
       expect(Math.abs(cursor - 100)).toBeLessThan(0.001)
     }
+  })
+
+  test('pianoSynth generates click-free, normalized physical piano waveforms across registers', () => {
+    const sampleRate = 44100
+    const lowSamples = synthesizePianoNoteSamples(36, sampleRate)
+    const midSamples = synthesizePianoNoteSamples(60, sampleRate)
+    const highSamples = synthesizePianoNoteSamples(96, sampleRate)
+
+    expect(lowSamples.length).toBeGreaterThan(midSamples.length)
+    expect(midSamples.length).toBeGreaterThan(highSamples.length)
+
+    for (const buf of [lowSamples, midSamples, highSamples]) {
+      let peak = 0
+      for (let i = 0; i < buf.length; i++) {
+        const v = buf[i]
+        expect(Number.isFinite(v)).toBe(true)
+        const av = Math.abs(v)
+        if (av > peak) peak = av
+      }
+      expect(peak).toBeGreaterThan(0.55)
+      expect(peak).toBeLessThanOrEqual(0.82)
+      expect(Math.abs(buf[0])).toBeLessThan(1e-5)
+      expect(Math.abs(buf[buf.length - 1])).toBeLessThan(1e-4)
+    }
+  })
+
+  test('pianoSynth generates uncorrelated stereo hall impulse response', () => {
+    const [left, right] = generateHallImpulseChannels(44100)
+    expect(left.length).toBe(right.length)
+    expect(left.length).toBeGreaterThan(44100)
+
+    let diffSum = 0
+    for (let i = 0; i < left.length; i++) {
+      expect(Number.isFinite(left[i])).toBe(true)
+      expect(Number.isFinite(right[i])).toBe(true)
+      diffSum += Math.abs(left[i] - right[i])
+    }
+    expect(diffSum).toBeGreaterThan(10)
   })
 })

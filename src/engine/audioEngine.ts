@@ -1,39 +1,181 @@
-import { AUDIO_CONFIG } from '@/config/gameConfig'
+import { AUDIO_CONFIG, MIDI_IMPORT_CONFIG } from '@/config/gameConfig'
+import { generateHallImpulseChannels, synthesizePianoNoteSamples } from '@/engine/pianoSynth'
 import { midiToFrequency } from '@/utils/musicTheory'
 
 interface ActiveVoice {
   stop: (immediate?: boolean) => void
 }
 
+interface VoiceNoteNodes {
+  source: AudioBufferSourceNode
+  filter: BiquadFilterNode
+  panner: StereoPannerNode | null
+  damperCutoffFloor: number
+  isDamperless: boolean
+}
+
 class PianoAudioEngine {
   private ctx: AudioContext | null = null
-  private masterGain: GainNode | null = null
+  private soundboardInput: AudioNode | null = null
+  private dryGain: GainNode | null = null
+  private wetGain: GainNode | null = null
+  private convolver: ConvolverNode | null = null
   private compressor: DynamicsCompressorNode | null = null
+  private masterGain: GainNode | null = null
+
   private activeVoices = new Map<string, ActiveVoice>()
+  private bufferCache = new Map<number, AudioBuffer>()
+  private pcmCache = new Map<number, { sampleRate: number; samples: Float32Array }>()
+  private prewarmTimer: number | null = null
+
   private masterVolume = 0.78
   private voiceCounter = 0
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       this.ctx = new AudioCtx({ latencyHint: 'interactive' })
+
+      // Soundboard resonance EQ chain
+      const bodyWarmth = this.ctx.createBiquadFilter()
+      bodyWarmth.type = 'lowshelf'
+      bodyWarmth.frequency.value = 170
+      bodyWarmth.gain.value = 2.4
+
+      const bodyMid = this.ctx.createBiquadFilter()
+      bodyMid.type = 'peaking'
+      bodyMid.frequency.value = 340
+      bodyMid.Q.value = 1.1
+      bodyMid.gain.value = 1.8
+
+      const hammerPresence = this.ctx.createBiquadFilter()
+      hammerPresence.type = 'peaking'
+      hammerPresence.frequency.value = 2350
+      hammerPresence.Q.value = 1.35
+      hammerPresence.gain.value = 1.4
+
+      const airSoftener = this.ctx.createBiquadFilter()
+      airSoftener.type = 'highshelf'
+      airSoftener.frequency.value = 9200
+      airSoftener.gain.value = -2.5
+
+      bodyWarmth.connect(bodyMid)
+      bodyMid.connect(hammerPresence)
+      hammerPresence.connect(airSoftener)
+      this.soundboardInput = bodyWarmth
+
+      // Dry + Concert Hall Convolution Reverb Bus
+      this.dryGain = this.ctx.createGain()
+      this.dryGain.gain.value = 1 - AUDIO_CONFIG.REVERB_WET_MIX * 0.35
+
+      this.wetGain = this.ctx.createGain()
+      this.wetGain.gain.value = AUDIO_CONFIG.REVERB_WET_MIX
+
+      this.convolver = this.ctx.createConvolver()
+      const [irLeft, irRight] = generateHallImpulseChannels(this.ctx.sampleRate)
+      const irBuffer = this.ctx.createBuffer(2, irLeft.length, this.ctx.sampleRate)
+      irBuffer.copyToChannel(new Float32Array(irLeft), 0)
+      irBuffer.copyToChannel(new Float32Array(irRight), 1)
+      this.convolver.buffer = irBuffer
+
+      // Dynamics protection for dense 12K chords
       this.compressor = this.ctx.createDynamicsCompressor()
-      this.compressor.threshold.value = -14
-      this.compressor.knee.value = 18
+      this.compressor.threshold.value = -12
+      this.compressor.knee.value = 16
       this.compressor.ratio.value = 4
       this.compressor.attack.value = 0.003
-      this.compressor.release.value = 0.15
+      this.compressor.release.value = 0.16
 
       this.masterGain = this.ctx.createGain()
       this.masterGain.gain.value = this.masterVolume
 
+      airSoftener.connect(this.dryGain)
+      airSoftener.connect(this.convolver)
+      this.convolver.connect(this.wetGain)
+
+      this.dryGain.connect(this.compressor)
+      this.wetGain.connect(this.compressor)
       this.compressor.connect(this.masterGain)
       this.masterGain.connect(this.ctx.destination)
     }
+
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume()
     }
     return this.ctx
+  }
+
+  private clampMidi(midiNote: number): number {
+    return Math.max(
+      MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE,
+      Math.min(MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE, Math.round(midiNote))
+    )
+  }
+
+  private getOrCreateAudioBuffer(ctx: AudioContext, midiNote: number): AudioBuffer {
+    const midi = this.clampMidi(midiNote)
+    const cached = this.bufferCache.get(midi)
+    if (cached && cached.sampleRate === ctx.sampleRate) {
+      return cached
+    }
+
+    const precomputed = this.pcmCache.get(midi)
+    let samples: Float32Array
+    if (precomputed && precomputed.sampleRate === ctx.sampleRate) {
+      samples = precomputed.samples
+      this.pcmCache.delete(midi)
+    } else {
+      samples = synthesizePianoNoteSamples(midi, ctx.sampleRate)
+    }
+
+    const audioBuffer = ctx.createBuffer(1, samples.length, ctx.sampleRate)
+    audioBuffer.copyToChannel(new Float32Array(samples), 0)
+    this.bufferCache.set(midi, audioBuffer)
+    return audioBuffer
+  }
+
+  public prewarmNotes(midiNotes: number[]): void {
+    this.cancelPrewarm()
+
+    const uniqueMidis = Array.from(new Set(midiNotes.map((m) => this.clampMidi(m)))).filter(
+      (midi) => !this.bufferCache.has(midi)
+    )
+    if (uniqueMidis.length === 0) return
+
+    let cursor = 0
+    const processBatch = () => {
+      this.prewarmTimer = null
+      const end = Math.min(uniqueMidis.length, cursor + AUDIO_CONFIG.PREWARM_BATCH_SIZE)
+
+      for (let i = cursor; i < end; i++) {
+        const midi = uniqueMidis[i]
+        if (this.ctx) {
+          this.getOrCreateAudioBuffer(this.ctx, midi)
+        } else if (!this.pcmCache.has(midi)) {
+          const sampleRate = AUDIO_CONFIG.DEFAULT_SAMPLE_RATE
+          this.pcmCache.set(midi, {
+            sampleRate,
+            samples: synthesizePianoNoteSamples(midi, sampleRate)
+          })
+        }
+      }
+
+      cursor = end
+      if (cursor < uniqueMidis.length) {
+        this.prewarmTimer = window.setTimeout(processBatch, AUDIO_CONFIG.PREWARM_INTERVAL_MS)
+      }
+    }
+
+    this.prewarmTimer = window.setTimeout(processBatch, 0)
+  }
+
+  public cancelPrewarm(): void {
+    if (this.prewarmTimer !== null) {
+      window.clearTimeout(this.prewarmTimer)
+      this.prewarmTimer = null
+    }
   }
 
   public async unlock(): Promise<void> {
@@ -62,7 +204,7 @@ class PianoAudioEngine {
     voiceKey?: string
   ): string {
     const ctx = this.ensureContext()
-    if (!this.compressor) return ''
+    if (!this.soundboardInput || midiNotes.length === 0) return ''
 
     const key = voiceKey ?? `v_${++this.voiceCounter}`
     if (voiceKey && this.activeVoices.has(voiceKey)) {
@@ -81,97 +223,140 @@ class PianoAudioEngine {
     const now = ctx.currentTime
     const clampedVel = Math.max(0.12, Math.min(1, velocity))
     const noteCountFactor = 1 / Math.sqrt(Math.max(1, midiNotes.length))
-    const holdSec = Math.max(0.16, durationMs / 1000)
+    const holdSec = Math.max(0.18, durationMs / 1000)
+    const targetGain = 0.78 * clampedVel * noteCountFactor
 
     const voiceGroupGain = ctx.createGain()
     voiceGroupGain.gain.setValueAtTime(0.0001, now)
-    voiceGroupGain.gain.linearRampToValueAtTime(0.42 * clampedVel * noteCountFactor, now + AUDIO_CONFIG.ATTACK_SEC)
-    voiceGroupGain.gain.exponentialRampToValueAtTime(
-      Math.max(0.02, AUDIO_CONFIG.SUSTAIN_LEVEL * 0.42 * clampedVel * noteCountFactor),
-      now + AUDIO_CONFIG.ATTACK_SEC + AUDIO_CONFIG.DECAY_SEC
-    )
-    voiceGroupGain.connect(this.compressor)
+    voiceGroupGain.gain.linearRampToValueAtTime(targetGain, now + 0.003)
+    voiceGroupGain.connect(this.soundboardInput)
 
-    const oscNodes: OscillatorNode[] = []
-    const filterNodes: BiquadFilterNode[] = []
+    const noteNodes: VoiceNoteNodes[] = []
+    let maxBufferDuration = 0
+    let allDamperless = true
 
-    for (const midi of midiNotes) {
+    for (const rawMidi of midiNotes) {
+      const midi = this.clampMidi(rawMidi)
+      const buffer = this.getOrCreateAudioBuffer(ctx, midi)
+      maxBufferDuration = Math.max(maxBufferDuration, buffer.duration)
+
       const freq = midiToFrequency(midi)
-      const cutoff = Math.min(9500, Math.max(900, freq * 5.2))
+      const register =
+        (midi - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE) /
+        (MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE - MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE)
+
+      const isDamperless = midi >= AUDIO_CONFIG.HIGH_NOTE_DAMPERLESS_MIDI
+      if (!isDamperless) {
+        allDamperless = false
+      }
+
+      // Dynamic velocity-to-brightness lowpass filter
+      const minCutoff = Math.max(700, freq * 2.1)
+      const maxCutoff = Math.min(13500, Math.max(2200, freq * 12))
+      const startCutoff = minCutoff + (maxCutoff - minCutoff) * Math.pow(clampedVel, 1.35)
+      const sustainCutoff = Math.max(minCutoff * 0.85, startCutoff * 0.48)
 
       const filter = ctx.createBiquadFilter()
       filter.type = 'lowpass'
-      filter.frequency.setValueAtTime(cutoff * 1.4, now)
-      filter.frequency.exponentialRampToValueAtTime(cutoff * 0.65, now + Math.min(1.2, holdSec))
-      filter.Q.value = 0.8
-      filter.connect(voiceGroupGain)
-      filterNodes.push(filter)
+      filter.Q.value = 0.65
+      filter.frequency.setValueAtTime(startCutoff, now)
+      filter.frequency.exponentialRampToValueAtTime(
+        sustainCutoff,
+        now + Math.min(1.15, Math.max(0.15, holdSec * 0.85))
+      )
 
-      const osc1 = ctx.createOscillator()
-      osc1.type = 'triangle'
-      osc1.frequency.setValueAtTime(freq, now)
+      let panner: StereoPannerNode | null = null
+      if (typeof ctx.createStereoPanner === 'function') {
+        panner = ctx.createStereoPanner()
+        panner.pan.value = (register * 2 - 1) * AUDIO_CONFIG.STEREO_SPREAD
+      }
 
-      const osc2 = ctx.createOscillator()
-      osc2.type = 'sine'
-      osc2.frequency.setValueAtTime(freq * 2, now)
-      const osc2Gain = ctx.createGain()
-      osc2Gain.gain.value = 0.28
+      const source = ctx.createBufferSource()
+      source.buffer = buffer
 
-      const osc3 = ctx.createOscillator()
-      osc3.type = 'sine'
-      osc3.frequency.setValueAtTime(freq * 3, now)
-      const osc3Gain = ctx.createGain()
-      osc3Gain.gain.setValueAtTime(0.12 * clampedVel, now)
-      osc3Gain.gain.exponentialRampToValueAtTime(0.005, now + 0.14)
+      source.connect(filter)
+      if (panner) {
+        filter.connect(panner)
+        panner.connect(voiceGroupGain)
+      } else {
+        filter.connect(voiceGroupGain)
+      }
 
-      osc1.connect(filter)
-      osc2.connect(osc2Gain)
-      osc2Gain.connect(filter)
-      osc3.connect(osc3Gain)
-      osc3Gain.connect(filter)
+      source.start(now)
 
-      osc1.start(now)
-      osc2.start(now)
-      osc3.start(now)
-      oscNodes.push(osc1, osc2, osc3)
+      noteNodes.push({
+        source,
+        filter,
+        panner,
+        damperCutoffFloor: Math.max(380, freq * 1.65),
+        isDamperless
+      })
     }
 
     let stopped = false
-    const cleanup = (releaseSec: number) => {
+    const cleanup = (immediate: boolean) => {
       if (stopped) return
       stopped = true
       const t = ctx.currentTime
+      const releaseSec = immediate
+        ? AUDIO_CONFIG.RETRIGGER_FADE_SEC
+        : allDamperless
+          ? AUDIO_CONFIG.HIGH_NOTE_RELEASE_SEC
+          : AUDIO_CONFIG.RELEASE_SEC
+
       try {
         voiceGroupGain.gain.cancelScheduledValues(t)
         const currentVal = Math.max(0.0001, voiceGroupGain.gain.value)
         voiceGroupGain.gain.setValueAtTime(currentVal, t)
         voiceGroupGain.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec)
+
+        // Felt damper closing attenuates high harmonics faster than fundamental
+        if (!immediate) {
+          for (const node of noteNodes) {
+            if (!node.isDamperless) {
+              node.filter.frequency.cancelScheduledValues(t)
+              const currentFreq = Math.max(80, node.filter.frequency.value)
+              node.filter.frequency.setValueAtTime(currentFreq, t)
+              node.filter.frequency.exponentialRampToValueAtTime(
+                Math.min(currentFreq, node.damperCutoffFloor),
+                t + releaseSec * 0.72
+              )
+            }
+          }
+        }
       } catch {
         // Ignore disposed context errors
       }
-      const stopAt = t + releaseSec + 0.03
-      for (const osc of oscNodes) {
+
+      const stopAt = t + releaseSec + 0.04
+      for (const node of noteNodes) {
         try {
-          osc.stop(stopAt)
+          node.source.stop(stopAt)
         } catch {
-          // Ignore already stopped oscillators
+          // Ignore already stopped sources
         }
       }
+
       window.setTimeout(() => {
         voiceGroupGain.disconnect()
-        for (const f of filterNodes) f.disconnect()
+        for (const node of noteNodes) {
+          node.source.disconnect()
+          node.filter.disconnect()
+          node.panner?.disconnect()
+        }
       }, (releaseSec + 0.08) * 1000)
     }
 
+    const effectiveHoldSec = Math.min(holdSec, Math.max(0.2, maxBufferDuration - 0.15))
     const autoTimer = window.setTimeout(() => {
       this.activeVoices.delete(key)
-      cleanup(AUDIO_CONFIG.RELEASE_SEC)
-    }, holdSec * 1000)
+      cleanup(false)
+    }, effectiveHoldSec * 1000)
 
     this.activeVoices.set(key, {
       stop: (immediate = false) => {
         window.clearTimeout(autoTimer)
-        cleanup(immediate ? 0.045 : AUDIO_CONFIG.RELEASE_SEC)
+        cleanup(immediate)
       }
     })
 
@@ -193,17 +378,18 @@ class PianoAudioEngine {
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     osc.type = 'sine'
-    osc.frequency.setValueAtTime(660, now)
-    osc.frequency.exponentialRampToValueAtTime(980, now + 0.045)
-    gain.gain.setValueAtTime(0.08, now)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055)
+    osc.frequency.setValueAtTime(720, now)
+    osc.frequency.exponentialRampToValueAtTime(1040, now + 0.04)
+    gain.gain.setValueAtTime(0.06, now)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05)
     osc.connect(gain)
     gain.connect(this.compressor)
     osc.start(now)
-    osc.stop(now + 0.065)
+    osc.stop(now + 0.06)
   }
 
   public stopAll(): void {
+    this.cancelPrewarm()
     for (const voice of this.activeVoices.values()) {
       voice.stop(true)
     }
@@ -212,4 +398,3 @@ class PianoAudioEngine {
 }
 
 export const audioEngine = new PianoAudioEngine()
-
