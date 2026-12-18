@@ -2,6 +2,14 @@
 
 按时间倒序记录主要功能演进。完整提交见 `git log`。
 
+## 未发布 — 4K 楼梯映射模式 (4K-STAIR)
+
+- 新增 `4K-STAIR` 模式：12 个音高类按 `pc % 4` 轮流落入 4 列（C E G# / C# F A / D F# A# / D# G B），与现有 `4K` 相邻三音分组的映射并存。
+- `GameMode`、`GAME_MODE_ORDER`、`GAME_MODE_CONFIG` 增加 `4K-STAIR`（4 列、默认键位 `d f j k`、`layoutStyle: 'flat4'`、`defaultChordLimit: 0`）。
+- `mapPitchClassToColumn` 支持 `4K-STAIR`；`getModeColumnPitchClass` 返回 C/C#/D/D#；`stripModePrefix` 兼容 `[4K-STAIR]` 前缀。
+- 选歌页模式说明补充楼梯映射描述。
+- 新增 3 项测试（映射、难度名前缀、同列和弦合并），共 22 项通过。
+
 ## 未发布 — 自动演奏光效统一
 
 - AutoPlay / Cinema 全自动分支不再点亮轨道光效（`pressedLanes` 仅由玩家按键控制），改为与自动填充音一致的键盘绿色光效 `autoFlashLanes`。

@@ -32,7 +32,7 @@ export function estimateStarRating(notes: ChartNote[], totalMs: number): number 
 }
 
 export function stripModePrefix(name: string): string {
-  return name.replace(/^\s*\[\d+K\]\s*/i, '')
+  return name.replace(/^\s*\[\d+K(?:-[A-Z]+)?\]\s*/i, '')
 }
 
 export function formatDifficultyName(name: string, mode: GameMode): string {

@@ -1,6 +1,6 @@
 export type LaneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11
 
-export type GameMode = '4K' | '7K' | '12K'
+export type GameMode = '4K' | '7K' | '12K' | '4K-STAIR'
 
 export interface LaneDefinition {
   index: LaneIndex

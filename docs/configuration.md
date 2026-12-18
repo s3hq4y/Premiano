@@ -5,7 +5,7 @@
 ## 轨道与模式
 
 - `LANES_12K`：12 项 `LaneDefinition`，顺序 C..B，默认键位 `z s x d c v g b h n j m`，`fallbackMidi` 60..71。
-- `GAME_MODE_ORDER = ['4K','7K','12K']`。
+- `GAME_MODE_ORDER = ['4K','7K','12K','4K-STAIR']`。
 - `GAME_MODE_CONFIG`：
 
 | 模式 | columnCount | defaultKeys | layoutStyle | defaultChordLimit |
@@ -13,6 +13,7 @@
 | `12K` | 12 | `z s x d c v g b h n j m` | `piano` | 2 |
 | `7K` | 7 | `d f g h j k l` | `white7` | 0 |
 | `4K` | 4 | `d f j k` | `flat4` | 0 |
+| `4K-STAIR` | 4 | `d f j k` | `flat4` | 0 |
 
 ## 难度削减滑杆
 

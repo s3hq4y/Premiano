@@ -147,6 +147,9 @@ const modeDescription = computed(() => {
   if (props.settings.gameMode === '7K') {
     return '7K 白键映射：黑键并入相邻白键，同音名跨八度合并到同一轨道。'
   }
+  if (props.settings.gameMode === '4K-STAIR') {
+    return '4K 楼梯映射：12 音按音高类轮流落入 4 轨（C E G# / C# F A / D F# A# / D# G B），同列音名合并到同一轨道。'
+  }
   return '4K 分组映射：12 音均分为 4 轨，同组音名合并到同一轨道。'
 })
 

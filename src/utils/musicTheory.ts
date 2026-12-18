@@ -119,6 +119,7 @@ export function getPianoKeyboardLayout(mirror = false): PianoKeyGeometry[] {
 
 const MODE_7K_PITCH_CLASSES = ['C', 'D', 'E', 'F', 'G', 'A', 'B']
 const MODE_4K_PITCH_CLASSES = ['C', 'D#', 'F#', 'A']
+const MODE_STAIR_PITCH_CLASSES = ['C', 'C#', 'D', 'D#']
 
 /** Maps a 12K pitch class (0..11) to a display column in the given mode. */
 export function mapPitchClassToColumn(mode: GameMode, pitchClass: number): number {
@@ -142,6 +143,10 @@ export function mapPitchClassToColumn(mode: GameMode, pitchClass: number): numbe
     }
     return map[pc]
   }
+  if (mode === '4K-STAIR') {
+    // Stair: pitch classes cycle through the 4 columns (C E G# | C# F A | D F# A# | D# G B).
+    return pc % 4
+  }
   // 4K: 12 pitch classes split into 4 groups of 3.
   return Math.min(3, Math.floor(pc / 3))
 }
@@ -149,6 +154,7 @@ export function mapPitchClassToColumn(mode: GameMode, pitchClass: number): numbe
 export function getModeColumnPitchClass(mode: GameMode, column: number): string {
   if (mode === '12K') return LANES_12K[column % 12].pitchClass
   if (mode === '7K') return MODE_7K_PITCH_CLASSES[column % 7]
+  if (mode === '4K-STAIR') return MODE_STAIR_PITCH_CLASSES[column % 4]
   return MODE_4K_PITCH_CLASSES[column % 4]
 }
 

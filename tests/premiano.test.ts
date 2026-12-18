@@ -221,6 +221,63 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     expect(layout4[3].laneLeftPct + layout4[3].laneWidthPct).toBeCloseTo(100, 5)
   })
 
+  test('4K-STAIR cycles pitch classes through 4 columns (pc % 4)', () => {
+    const expected = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+    for (let pc = 0; pc < 12; pc++) {
+      expect(mapPitchClassToColumn('4K-STAIR', pc)).toBe(expected[pc])
+    }
+    const layout = getModeKeyboardLayout('4K-STAIR', false)
+    expect(layout.length).toBe(4)
+    expect(layout.map((k) => k.pitchClass)).toEqual(['C', 'C#', 'D', 'D#'])
+    expect(layout[0].laneLeftPct).toBe(0)
+    expect(layout[3].laneLeftPct + layout[3].laneWidthPct).toBeCloseTo(100, 5)
+  })
+
+  test('formatDifficultyName handles 4K-STAIR prefix', () => {
+    expect(formatDifficultyName('[12K] Test', '4K-STAIR')).toBe('[4K-STAIR] Test')
+    expect(formatDifficultyName('[4K-STAIR] Test', '4K-STAIR')).toBe('[4K-STAIR] Test')
+  })
+
+  test('buildRuntimeChart merges same-column chords in 4K-STAIR', () => {
+    const difficulty: SongDifficulty = {
+      id: 'dstair',
+      name: '[12K] Stair',
+      mapper: 'test',
+      starRating: 3,
+      od: 6,
+      // C(0), E(4), G#(8) all satisfy pc % 4 === 0 -> column 0.
+      notes: [mk('c', 0, 60), mk('e', 5, 64), mk('g#', 10, 68)],
+      tapCount: 3,
+      holdCount: 0
+    }
+    const song = {
+      id: 'sstair',
+      title: 'Stair',
+      artist: 'Test',
+      sourceType: 'builtin',
+      statusLabel: 'Builtin',
+      bpm: 120,
+      durationMs: 10000,
+      playCount: 0,
+      favoriteCount: 0,
+      coverSvgDataUrl: '',
+      difficulties: [difficulty]
+    } as SongItem
+    const mods = {
+      autoPlay: false, noFail: false, mirror: false, holdOff: false, halfTime: false, daycore: false,
+      noRelease: false, hardRock: false, suddenDeath: false, perfect: false, doubleTime: false,
+      nightcore: false, fadeIn: false, hidden: false, cover: false, flashlight: false,
+      accuracyChallenge: false, cinema: false, difficultyAdjust: false, difficultyAdjustWindowScale: 1,
+      chordLimit: 0, arpeggioAutoMs: 0
+    } as ModState
+    const chart = buildRuntimeChart(difficulty, song, '4K-STAIR', mods)
+    expect(chart.playerNotes.length).toBe(1)
+    expect(chart.playerNotes[0].midiNotes).toEqual([60, 64, 68])
+    expect(chart.tapCount).toBe(1)
+    expect(chart.autoNotes.length).toBe(0)
+    expect(chart.difficultyName).toBe('[4K-STAIR] Stair')
+  })
+
   test('mode key bindings fall back to mode defaults when lengths mismatch', () => {
     expect(getModeKeyBindings('7K', ['d', 'f', 'g', 'h', 'j', 'k', 'l'])).toEqual([
       'd',

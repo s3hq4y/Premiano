@@ -15,7 +15,7 @@ export const LANES_12K: LaneDefinition[] = [
   { index: 11, pitchClass: 'B', isBlack: false, defaultKey: 'm', fallbackMidi: 71, accentColor: '#5eead4' }
 ]
 
-export const GAME_MODE_ORDER: GameMode[] = ['4K', '7K', '12K']
+export const GAME_MODE_ORDER: GameMode[] = ['4K', '7K', '12K', '4K-STAIR']
 
 export const GAME_MODE_CONFIG = {
   '12K': {
@@ -32,8 +32,15 @@ export const GAME_MODE_CONFIG = {
     layoutStyle: 'white7',
     defaultChordLimit: 0
   },
-  '4K': {
+    '4K': {
     label: '4K',
+    columnCount: 4,
+    defaultKeys: ['d', 'f', 'j', 'k'],
+    layoutStyle: 'flat4',
+    defaultChordLimit: 0
+  },
+  '4K-STAIR': {
+    label: '4K-STAIR',
     columnCount: 4,
     defaultKeys: ['d', 'f', 'j', 'k'],
     layoutStyle: 'flat4',

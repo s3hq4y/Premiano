@@ -5,7 +5,7 @@
 ## 基础类型
 
 - `LaneIndex = 0 | 1 | ... | 11`：12 轨固定索引，音名顺序 C, C#, D, D#, E, F, F#, G, G#, A, A#, B。
-- `GameMode = '4K' | '7K' | '12K'`。
+- `GameMode = '4K' | '7K' | '12K' | '4K-STAIR'`（`4K-STAIR` 为 4K 楼梯映射变体，`pc % 4` 落列）。
 - `JudgmentType = 'MAX' | '300' | '200' | '100' | '50' | 'MISS'`。
 - `GradeType = 'SS' | 'S' | 'A' | 'B' | 'C' | 'D'`。
 
