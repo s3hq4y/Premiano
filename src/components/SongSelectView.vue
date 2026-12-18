@@ -20,7 +20,7 @@ import {
 } from 'lucide-vue-next'
 import {
   BUILTIN_LIBRARY_CONFIG,
-  LANES_12K,
+  GAME_MODE_CONFIG,
   PLAYER_PROFILE,
   SCROLL_CONFIG,
   SONG_CAROUSEL_CONFIG
@@ -29,7 +29,8 @@ import { audioEngine } from '@/engine/audioEngine'
 import type { GameSettings, ModState, ScoreRecord, SongDifficulty, SongItem } from '@/types/game'
 import { ensureSongCover } from '@/utils/coverGenerator'
 import { GAME_MODE_ORDER } from '@/config/gameConfig'
-import { approachMsToSpeedRating, formatDurationMs, formatKeyLabel } from '@/utils/musicTheory'
+import { approachMsToSpeedRating, formatDurationMs, formatKeyLabel, getModeKeyboardLayout } from '@/utils/musicTheory'
+import { buildRuntimeChart } from '@/utils/chartRuntime'
 
 const props = defineProps<{
   songs: SongItem[]
@@ -113,6 +114,40 @@ const selectedDifficulty = computed<SongDifficulty | null>(() => {
   const song = selectedSong.value
   if (!song) return null
   return song.difficulties.find((d) => d.id === props.selectedDifficultyId) ?? song.difficulties[0] ?? null
+})
+
+const modeConfig = computed(() => GAME_MODE_CONFIG[props.settings.gameMode])
+
+const runtimeChart = computed(() => {
+  const song = selectedSong.value
+  const diff = selectedDifficulty.value
+  if (!song || !diff) return null
+  return buildRuntimeChart(diff, song, props.settings.gameMode, props.mods)
+})
+
+const difficultyDisplays = computed(() => {
+  const song = selectedSong.value
+  const map = new Map<string, { name: string; starRating: number; noteCount: number }>()
+  if (!song) return map
+  for (const diff of song.difficulties) {
+    const chart = buildRuntimeChart(diff, song, props.settings.gameMode, props.mods)
+    map.set(diff.id, {
+      name: chart.difficultyName,
+      starRating: chart.starRating,
+      noteCount: chart.tapCount + chart.holdCount
+    })
+  }
+  return map
+})
+
+const modeDescription = computed(() => {
+  if (props.settings.gameMode === '12K') {
+    return '12K 跨八度钢琴映射谱面：同音名归入同一按键轨道，击打保留原 MIDI 音高。'
+  }
+  if (props.settings.gameMode === '7K') {
+    return '7K 白键映射：黑键并入相邻白键，同音名跨八度合并到同一轨道。'
+  }
+  return '4K 分组映射：12 音均分为 4 轨，同组音名合并到同一轨道。'
 })
 
 const filteredSongs = computed(() => {
@@ -254,15 +289,24 @@ const activeModLabels = computed(() => {
   return list
 })
 
+const modeKeyPreview = computed(() =>
+  getModeKeyboardLayout(props.settings.gameMode, false).map((geo) => ({
+    geo,
+    key: props.settings.keyBindings[geo.lane] ?? ''
+  }))
+)
+
 const whiteBindingPreview = computed(() =>
-  LANES_12K.filter((l) => !l.isBlack)
-    .map((l) => formatKeyLabel(props.settings.keyBindings[l.index]))
+  modeKeyPreview.value
+    .filter((item) => !item.geo.isBlack)
+    .map((item) => formatKeyLabel(item.key))
     .join(' ')
 )
 
 const blackBindingPreview = computed(() =>
-  LANES_12K.filter((l) => l.isBlack)
-    .map((l) => formatKeyLabel(props.settings.keyBindings[l.index]))
+  modeKeyPreview.value
+    .filter((item) => item.geo.isBlack)
+    .map((item) => formatKeyLabel(item.key))
     .join(' ')
 )
 
@@ -425,25 +469,25 @@ function resetFilters() {
             </div>
 
             <div class="diff-banner">
-              <span class="star-pill" :style="{ backgroundColor: starColor(selectedDifficulty.starRating) }">
-                ★ {{ selectedDifficulty.starRating.toFixed(2) }}
+              <span class="star-pill" :style="{ backgroundColor: starColor(runtimeChart?.starRating ?? selectedDifficulty.starRating) }">
+                ★ {{ (runtimeChart?.starRating ?? selectedDifficulty.starRating).toFixed(2) }}
               </span>
-              <span class="diff-name">{{ selectedDifficulty.name }}</span>
+              <span class="diff-name">{{ runtimeChart?.difficultyName ?? selectedDifficulty.name }}</span>
               <span class="mapper-by">mapped by <strong>{{ selectedDifficulty.mapper }}</strong></span>
             </div>
 
             <div class="stats-grid">
               <div class="count-stat">
                 <span class="lbl">单点</span>
-                <strong>{{ selectedDifficulty.tapCount }}</strong>
+                <strong>{{ runtimeChart?.tapCount ?? selectedDifficulty.tapCount }}</strong>
               </div>
               <div class="count-stat">
                 <span class="lbl">长条</span>
-                <strong>{{ selectedDifficulty.holdCount }}</strong>
+                <strong>{{ runtimeChart?.holdCount ?? selectedDifficulty.holdCount }}</strong>
               </div>
 
               <div class="bar-stat">
-                <div class="bar-top"><span>按键数量</span><strong>12</strong></div>
+                <div class="bar-top"><span>按键数量</span><strong>{{ modeConfig.columnCount }}</strong></div>
                 <div class="mini-bar"><div class="mini-fill" style="width: 100%; background: #38bdf8" /></div>
               </div>
 
@@ -531,12 +575,12 @@ function resetFilters() {
               <div class="details-box">
                 <div class="detail-card">
                   <h4>谱面说明</h4>
-                  <p>{{ selectedSong.description || '12K 跨八度钢琴映射谱面：同音名归入同一按键轨道，击打保留原 MIDI 音高。' }}</p>
+                  <p>{{ selectedSong.description || modeDescription }}</p>
                 </div>
                 <div class="detail-card">
-                  <h4>当前 12K 键位与速度</h4>
-                  <div class="key-summary-row"><span>白键 (C D E F G A B):</span><code>{{ whiteBindingPreview }}</code></div>
-                  <div class="key-summary-row"><span>黑键 (C# D# F# G# A#):</span><code>{{ blackBindingPreview }}</code></div>
+                  <h4>当前 {{ settings.gameMode }} 键位与速度</h4>
+                  <div class="key-summary-row"><span>白键:</span><code>{{ whiteBindingPreview }}</code></div>
+                  <div v-if="blackBindingPreview" class="key-summary-row"><span>黑键:</span><code>{{ blackBindingPreview }}</code></div>
                   <div class="key-summary-row">
                     <span>音符下落到判定线用时:</span>
                     <code>{{ settings.approachTimeMs }} ms (速度 {{ speedRating }})</code>
@@ -639,13 +683,16 @@ function resetFilters() {
                 <span class="sub-grade" v-if="bestGradeByDiff.get(diff.id)">{{ bestGradeByDiff.get(diff.id) }}</span>
                 <span class="sub-grade empty" v-else>—</span>
                 <div class="sub-info">
-                  <div class="sub-name">{{ diff.name }}</div>
+                  <div class="sub-name">{{ difficultyDisplays.get(diff.id)?.name ?? diff.name }}</div>
                   <div class="sub-meta">
-                    <span class="sub-star" :style="{ color: starColor(diff.starRating) }">
-                      ★ {{ diff.starRating.toFixed(2) }}
+                    <span
+                      class="sub-star"
+                      :style="{ color: starColor(difficultyDisplays.get(diff.id)?.starRating ?? diff.starRating) }"
+                    >
+                      ★ {{ (difficultyDisplays.get(diff.id)?.starRating ?? diff.starRating).toFixed(2) }}
                     </span>
                     <span>谱师: {{ diff.mapper }}</span>
-                    <span>{{ diff.tapCount + diff.holdCount }} Notes</span>
+                    <span>{{ difficultyDisplays.get(diff.id)?.noteCount ?? diff.tapCount + diff.holdCount }} Notes</span>
                   </div>
                 </div>
               </button>
@@ -692,7 +739,7 @@ function resetFilters() {
       </div>
 
       <button class="play-orb" @click="emit('startPlay')">
-        <span class="play-orb-sub">12K START</span>
+        <span class="play-orb-sub">{{ settings.gameMode }} START</span>
         <span class="play-orb-main">PLAY!</span>
       </button>
     </footer>
@@ -703,7 +750,7 @@ function resetFilters() {
       <div class="drop-box">
         <Upload :size="44" />
         <h3>松开鼠标导入 MIDI 文件</h3>
-        <p>所有八度音符将自动映射到 12 个钢琴轨道，并保留真实音高</p>
+        <p>所有八度音符将自动映射到 {{ modeConfig.columnCount }} 个轨道，并保留真实音高</p>
       </div>
     </div>
   </div>

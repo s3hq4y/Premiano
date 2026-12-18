@@ -10,8 +10,14 @@ import {
   getPianoKeyboardLayout,
   mapPitchClassToColumn
 } from '../src/utils/musicTheory'
-import { applyChartModifiers, extractAutoArpeggios, reduceChords } from '../src/utils/chartModifier'
-import type { ChartNote, GameMode } from '../src/types/game'
+import {
+  applyChartModifiers,
+  extractAutoArpeggios,
+  normalizeColumnOverlaps,
+  reduceChords
+} from '../src/utils/chartModifier'
+import { buildRuntimeChart, estimateStarRating, formatDifficultyName } from '../src/utils/chartRuntime'
+import type { ChartNote, GameMode, ModState, SongDifficulty, SongItem } from '../src/types/game'
 
 describe('Premiano 12K core logic', () => {
   test('builtin songs include 12K diagnostic and simple piano piece', () => {
@@ -292,5 +298,79 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     expect(result.playerNotes.length + result.autoNotes.length).toBe(notes.length)
     expect(result.playerNotes.map((n) => n.id)).toEqual(['a', 'b'])
     expect(result.autoNotes.map((n) => n.id).sort()).toEqual(['c', 'd', 'e', 'f'])
+  })
+
+  test('normalizeColumnOverlaps truncates holds conservatively and never mutates input', () => {
+    const longHold = mk('h1', 0, 60, 2000)
+    const next = mk('n1', 600, 72)
+    const out = normalizeColumnOverlaps([longHold, next], 18, 55, 320)
+    expect(out.length).toBe(2)
+    expect(out[0].durationMs).toBe(545) // 600 - 0 - 55
+    expect(longHold.durationMs).toBe(2000) // source untouched
+
+    // Cut shorter than minHoldMs collapses the hold to a tap instead of deleting it.
+    const shortHold = mk('h2', 0, 60, 2000)
+    const out2 = normalizeColumnOverlaps([shortHold, mk('n2', 300, 72)], 18, 55, 320)
+    expect(out2[0].durationMs).toBe(0)
+
+    // Gap far enough apart leaves the hold intact.
+    const out3 = normalizeColumnOverlaps([mk('h3', 0, 60, 2000), mk('n3', 3000, 72)], 18, 55, 320)
+    expect(out3[0].durationMs).toBe(2000)
+  })
+
+  test('buildRuntimeChart recalculates name, stars and counts excluding auto notes', () => {
+    const notes: ChartNote[] = []
+    for (let i = 0; i < 40; i++) {
+      notes.push(mk(`n${i}`, i * 50, 60 + (i % 12)))
+    }
+    const difficulty: SongDifficulty = {
+      id: 'd1',
+      name: '[12K] Dense Test',
+      mapper: 'test',
+      starRating: 9.5,
+      od: 8,
+      notes,
+      tapCount: notes.length,
+      holdCount: 0
+    }
+    const song = {
+      id: 's1',
+      title: 'Synthetic',
+      artist: 'Test',
+      sourceType: 'builtin',
+      statusLabel: 'Builtin',
+      bpm: 120,
+      durationMs: 10000,
+      playCount: 0,
+      favoriteCount: 0,
+      coverSvgDataUrl: '',
+      difficulties: [difficulty]
+    } as SongItem
+    const mods = {
+      autoPlay: false, noFail: false, mirror: false, holdOff: false, halfTime: false, daycore: false,
+      noRelease: false, hardRock: false, suddenDeath: false, perfect: false, doubleTime: false,
+      nightcore: false, fadeIn: false, hidden: false, cover: false, flashlight: false,
+      accuracyChallenge: false, cinema: false, difficultyAdjust: false, difficultyAdjustWindowScale: 1,
+      chordLimit: -1, arpeggioAutoMs: 100
+    } as ModState
+
+    const chart = buildRuntimeChart(difficulty, song, '7K', mods)
+    expect(chart.difficultyName).toBe(formatDifficultyName(difficulty.name, '7K'))
+    expect(chart.difficultyName).toBe('[7K] Dense Test')
+    expect(chart.difficultyName).not.toContain('[12K]')
+    expect(chart.autoNotes.length).toBeGreaterThan(0)
+    expect(chart.playerNotes.length).toBeLessThan(notes.length)
+    expect(chart.tapCount + chart.holdCount).toBe(chart.playerNotes.length)
+    expect(chart.tapCount).toBe(chart.playerNotes.filter((n) => n.durationMs === 0).length)
+    expect(chart.starRating).toBe(estimateStarRating(chart.playerNotes, Math.max(4000, song.durationMs)))
+
+    // Disabling dense auto play yields the full chart as player notes.
+    const off = buildRuntimeChart(difficulty, song, '12K', { ...mods, arpeggioAutoMs: 0 })
+    expect(off.autoNotes.length).toBe(0)
+    expect(off.tapCount + off.holdCount).toBe(notes.length)
+
+    // Source difficulty data stays intact after building in every mode.
+    expect(difficulty.notes.length).toBe(40)
+    expect(difficulty.notes.every((n) => n.durationMs === 0)).toBe(true)
   })
 })

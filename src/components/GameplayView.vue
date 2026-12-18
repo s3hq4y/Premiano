@@ -8,8 +8,7 @@ import {
   JUDGMENT_ACC_WEIGHT,
   JUDGMENT_COLORS,
   JUDGMENT_SCORE_WEIGHT,
-  JUDGMENT_WINDOWS_MS,
-  MIDI_IMPORT_CONFIG
+  JUDGMENT_WINDOWS_MS
 } from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
 import type {
@@ -23,7 +22,7 @@ import type {
   SongDifficulty,
   SongItem
 } from '@/types/game'
-import { applyChartModifiers } from '@/utils/chartModifier'
+import { buildRuntimeChart, type RuntimeChart } from '@/utils/chartRuntime'
 import {
   calculateGrade,
   formatDurationMs,
@@ -31,7 +30,6 @@ import {
   getModeColumnFallbackMidi,
   getModeKeyBindings,
   getModeKeyboardLayout,
-  mapPitchClassToColumn,
   midiToNoteName
 } from '@/utils/musicTheory'
 
@@ -49,9 +47,6 @@ interface RuntimeBackgroundNote extends ChartNote {
   played: boolean
 }
 
-interface RuntimeAutoNote extends ChartNote {
-  played: boolean
-}
 
 const props = defineProps<{
   song: SongItem
@@ -115,6 +110,7 @@ const combo = ref(0)
 const maxCombo = ref(0)
 const lastJudgment = ref<{ type: JudgmentType; deltaMs: number | null; seq: number } | null>(null)
 const pressedLanes = reactive<boolean[]>(Array(12).fill(false))
+const autoFlashLanes = reactive<boolean[]>(Array(12).fill(false))
 
 const judgmentCounts = reactive<Record<JudgmentType, number>>({
   MAX: 0,
@@ -127,6 +123,10 @@ const judgmentCounts = reactive<Record<JudgmentType, number>>({
 
 let runtimeNotes: RuntimeNote[] = []
 let backgroundNotes: RuntimeBackgroundNote[] = []
+let runtimeChart: RuntimeChart | null = null
+const runtimeUnits = ref(0)
+const runtimeDifficultyName = ref('')
+const runtimeStarRating = ref(0)
 let rafId: number | null = null
 let startPerfMs = 0
 let pausedAtMs = 0
@@ -134,12 +134,7 @@ let finishedEmitted = false
 let finalizing = false
 let seqCounter = 0
 
-const totalUnits = computed(() => {
-  return props.difficulty.notes.reduce(
-    (sum, n) => sum + (!props.mods.holdOff && n.durationMs > 0 ? 2 : 1),
-    0
-  )
-})
+const totalUnits = computed(() => runtimeUnits.value)
 
 const totalJudged = computed(() => {
   return (
@@ -220,23 +215,14 @@ const visibleNotes = ref<
   }>
 >([])
 
-function toModeColumn(note: ChartNote): ChartNote {
-  const column = mapPitchClassToColumn(gameMode.value, note.lane) as LaneIndex
-  return { ...note, lane: column }
-}
-
 function initRun() {
   audioEngine.stopAll()
   const timeScale = 1 / speedRate.value
-  const mappedNotes = props.difficulty.notes.map(toModeColumn)
-  const chordLimit =
-    props.mods.chordLimit === -1 ? modeConfig.value.defaultChordLimit : props.mods.chordLimit
-  const modified = applyChartModifiers(mappedNotes, {
-    chordLimit,
-    chordWindowMs: MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS,
-    arpeggioThresholdMs: props.mods.arpeggioAutoMs,
-    beatMs: 60000 / Math.max(20, props.song.bpm)
-  })
+  const chart = buildRuntimeChart(props.difficulty, props.song, gameMode.value, props.mods)
+  runtimeChart = chart
+  runtimeUnits.value = chart.totalUnits
+  runtimeDifficultyName.value = chart.difficultyName
+  runtimeStarRating.value = chart.starRating
 
   const toRuntime = (n: ChartNote, autoOnly: boolean): RuntimeNote => ({
     ...n,
@@ -252,8 +238,8 @@ function initRun() {
   })
 
   runtimeNotes = [
-    ...modified.playerNotes.map((n) => toRuntime(n, false)),
-    ...modified.autoNotes.map((n) => toRuntime(n, true))
+    ...chart.playerNotes.map((n) => toRuntime(n, false)),
+    ...chart.autoNotes.map((n) => toRuntime(n, true))
   ].sort((a, b) => a.timeMs - b.timeMs)
 
   backgroundNotes = (props.difficulty.backgroundNotes ?? [])
@@ -276,6 +262,7 @@ function initRun() {
   judgmentCounts['50'] = 0
   judgmentCounts.MISS = 0
   pressedLanes.fill(false)
+  autoFlashLanes.fill(false)
   currentTimeMs.value = 0
   isPaused.value = false
   startPerfMs = performance.now()
@@ -435,9 +422,17 @@ function finishGame(passed = true, aborted = false) {
   if (props.mods.cinema) activeMods.push('Cinema')
   if (props.mods.difficultyAdjust) activeMods.push('DifficultyAdjust')
 
+  const runtimeDifficulty: SongDifficulty = {
+    ...props.difficulty,
+    name: runtimeDifficultyName.value || props.difficulty.name,
+    starRating: runtimeStarRating.value || props.difficulty.starRating,
+    tapCount: runtimeChart?.tapCount ?? props.difficulty.tapCount,
+    holdCount: runtimeChart?.holdCount ?? props.difficulty.holdCount
+  }
+
   emit('finish', {
     song: props.song,
-    difficulty: props.difficulty,
+    difficulty: runtimeDifficulty,
     score: score.value,
     accuracy: accuracy.value,
     maxCombo: maxCombo.value,
@@ -457,7 +452,32 @@ function tick(nowPerf: number) {
 
     const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
     for (const note of runtimeNotes) {
-      if (effectiveAuto.value || note.autoOnly) {
+      if (note.autoOnly && !effectiveAuto.value) {
+        // Auto-played fill-in notes: sound + green keyboard glow only, no lane light,
+        // no judgment count, so they never count as player-hit notes.
+        if (!note.hit && judgeTime >= note.timeMs) {
+          note.hit = true
+          autoFlashLanes[note.lane] = true
+          const playDur =
+            note.audioDurationMs > 0
+              ? note.audioDurationMs + 160
+              : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+          note.voiceKey = audioEngine.playNotes(
+            note.midiNotes,
+            note.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE,
+            playDur,
+            `arp_${note.id}`
+          )
+          window.setTimeout(() => {
+            autoFlashLanes[note.lane] = false
+          }, 140)
+        }
+        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
+          note.holding = false
+          note.holdCompleted = true
+          if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+        }
+      } else if (effectiveAuto.value) {
         if (!note.hit && judgeTime >= note.timeMs) {
           note.hit = true
           pressedLanes[note.lane] = true
@@ -465,12 +485,11 @@ function tick(nowPerf: number) {
             note.audioDurationMs > 0
               ? note.audioDurationMs + 160
               : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
-          const isAutoOnly = note.autoOnly && !effectiveAuto.value
           note.voiceKey = audioEngine.playNotes(
             note.midiNotes,
-            isAutoOnly ? note.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE : note.velocity,
+            note.velocity,
             playDur,
-            `${isAutoOnly ? 'arp' : 'auto'}_${note.id}`
+            `auto_${note.id}`
           )
           recordJudgment('MAX', 0)
           if (note.durationMs > 0) {
@@ -654,7 +673,7 @@ onUnmounted(() => {
           <div class="hud-title">{{ song.title }}</div>
           <div class="hud-sub">
             <span class="mode-badge">{{ gameMode }}</span>
-            {{ difficulty.name }} · 下落用时 <strong>{{ settings.approachTimeMs }}ms</strong>
+            {{ runtimeDifficultyName || difficulty.name }} · 下落用时 <strong>{{ settings.approachTimeMs }}ms</strong>
             <span v-if="effectiveAuto" class="auto-pill">AUTOPLAY</span>
           </div>
         </div>
@@ -748,7 +767,7 @@ onUnmounted(() => {
             v-for="wk in whiteKeyItems"
             :key="wk.lane"
             class="piano-white-key"
-            :class="{ pressed: pressedLanes[wk.lane] }"
+            :class="{ pressed: pressedLanes[wk.lane], auto: autoFlashLanes[wk.lane] }"
             :style="{ left: `${wk.keyLeftPct}%`, width: `${wk.keyWidthPct}%` }"
             @pointerdown.prevent="handleLanePress(wk.lane)"
             @pointerup.prevent="handleLaneRelease(wk.lane)"
@@ -764,7 +783,7 @@ onUnmounted(() => {
             v-for="bk in blackKeyItems"
             :key="bk.lane"
             class="piano-black-key"
-            :class="{ pressed: pressedLanes[bk.lane] }"
+            :class="{ pressed: pressedLanes[bk.lane], auto: autoFlashLanes[bk.lane] }"
             :style="{ left: `${bk.keyLeftPct}%`, width: `${bk.keyWidthPct}%` }"
             @pointerdown.prevent="handleLanePress(bk.lane)"
             @pointerup.prevent="handleLaneRelease(bk.lane)"
@@ -783,7 +802,7 @@ onUnmounted(() => {
     <div v-if="isPaused" class="pause-overlay">
       <div class="pause-card">
         <h2>已暂停</h2>
-        <p>{{ song.title }} — {{ difficulty.name }}</p>
+        <p>{{ song.title }} — {{ runtimeDifficultyName || difficulty.name }}</p>
         <div class="pause-actions">
           <button class="p-btn primary" @click="togglePause"><Play :size="16" /> 继续演奏</button>
           <button class="p-btn" @click="retry"><RotateCcw :size="16" /> 重新开始</button>
@@ -1066,6 +1085,14 @@ onUnmounted(() => {
   color: #082f49;
 }
 
+.piano-white-key.auto,
+.piano-keyboard.kb-white7 .piano-white-key.auto,
+.piano-keyboard.kb-flat4 .piano-white-key.auto {
+  background: linear-gradient(180deg, #bbf7d0 0%, #dcfce7 20%, #86efac 88%, #22c55e 100%);
+  box-shadow: inset 0 8px 16px rgba(22, 163, 74, 0.35), 0 0 20px rgba(74, 222, 128, 0.85);
+  color: #052e16;
+}
+
 .wk-pitch {
   font-size: 12px;
   font-weight: 800;
@@ -1167,6 +1194,18 @@ onUnmounted(() => {
   background: linear-gradient(180deg, #9a3412 0%, #ea580c 25%, #fb923c 88%, #fed7aa 100%);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 18px rgba(251, 146, 60, 0.85);
   color: #fff;
+}
+
+.piano-black-key.auto {
+  background: linear-gradient(180deg, #14532d 0%, #16a34a 25%, #4ade80 88%, #bbf7d0 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 20px rgba(74, 222, 128, 0.9);
+  color: #052e16;
+}
+
+.piano-black-key.auto {
+  background: linear-gradient(180deg, #14532d 0%, #16a34a 25%, #4ade80 88%, #bbf7d0 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 20px rgba(74, 222, 128, 0.9);
+  color: #052e16;
 }
 
 .bk-pitch {

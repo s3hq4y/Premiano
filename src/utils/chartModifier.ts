@@ -19,6 +19,31 @@ export interface ChartModifierResult {
   autoArpeggioCount: number
 }
 
+/** Conservative overlap resolution: truncate holds that overlap later notes in the same column. */
+export function normalizeColumnOverlaps(
+  notes: ChartNote[],
+  chordWindowMs: number,
+  gapMs: number,
+  minHoldMs: number
+): ChartNote[] {
+  // Clone every note so truncation never mutates the source difficulty data.
+  const sorted = notes.map((n) => ({ ...n })).sort((a, b) => a.timeMs - b.timeMs)
+  const result: ChartNote[] = []
+  const lastByLane = new Map<number, ChartNote>()
+  for (const n of sorted) {
+    const prev = lastByLane.get(n.lane)
+    if (prev && prev.durationMs > 0 && n.timeMs > prev.timeMs) {
+      if (n.timeMs <= prev.timeMs + prev.durationMs + gapMs) {
+        const cut = n.timeMs - prev.timeMs - gapMs
+        prev.durationMs = cut >= minHoldMs ? cut : 0
+      }
+    }
+    result.push(n)
+    lastByLane.set(n.lane, n)
+  }
+  return result
+}
+
 function notePriority(a: ChartNote, b: ChartNote): number {
   const aMin = a.midiNotes.length ? Math.min(...a.midiNotes) : 0
   const bMin = b.midiNotes.length ? Math.min(...b.midiNotes) : 0
