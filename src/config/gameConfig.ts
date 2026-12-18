@@ -1,0 +1,99 @@
+import type { GameSettings, JudgmentType, LaneDefinition } from '@/types/game'
+
+export const LANES_12K: LaneDefinition[] = [
+  { index: 0, pitchClass: 'C', isBlack: false, defaultKey: 'z', fallbackMidi: 60, accentColor: '#7dd3fc' },
+  { index: 1, pitchClass: 'C#', isBlack: true, defaultKey: 's', fallbackMidi: 61, accentColor: '#f472b6' },
+  { index: 2, pitchClass: 'D', isBlack: false, defaultKey: 'x', fallbackMidi: 62, accentColor: '#93c5fd' },
+  { index: 3, pitchClass: 'D#', isBlack: true, defaultKey: 'd', fallbackMidi: 63, accentColor: '#e879f9' },
+  { index: 4, pitchClass: 'E', isBlack: false, defaultKey: 'c', fallbackMidi: 64, accentColor: '#a5b4fc' },
+  { index: 5, pitchClass: 'F', isBlack: false, defaultKey: 'v', fallbackMidi: 65, accentColor: '#67e8f9' },
+  { index: 6, pitchClass: 'F#', isBlack: true, defaultKey: 'g', fallbackMidi: 66, accentColor: '#fb7185' },
+  { index: 7, pitchClass: 'G', isBlack: false, defaultKey: 'b', fallbackMidi: 67, accentColor: '#86efac' },
+  { index: 8, pitchClass: 'G#', isBlack: true, defaultKey: 'h', fallbackMidi: 68, accentColor: '#f59e0b' },
+  { index: 9, pitchClass: 'A', isBlack: false, defaultKey: 'n', fallbackMidi: 69, accentColor: '#6ee7b7' },
+  { index: 10, pitchClass: 'A#', isBlack: true, defaultKey: 'j', fallbackMidi: 70, accentColor: '#c084fc' },
+  { index: 11, pitchClass: 'B', isBlack: false, defaultKey: 'm', fallbackMidi: 71, accentColor: '#5eead4' }
+]
+
+export const SCROLL_CONFIG = {
+  MIN_APPROACH_MS: 250,
+  MAX_APPROACH_MS: 1800,
+  DEFAULT_APPROACH_MS: 750,
+  STEP_MS: 25,
+  REFERENCE_DISTANCE_PX: 640
+} as const
+
+export const JUDGMENT_WINDOWS_MS: Record<JudgmentType, number> = {
+  MAX: 26,
+  '300': 58,
+  '200': 98,
+  '100': 138,
+  '50': 178,
+  MISS: 215
+}
+
+export const JUDGMENT_SCORE_WEIGHT: Record<JudgmentType, number> = {
+  MAX: 1.0,
+  '300': 0.96,
+  '200': 0.65,
+  '100': 0.32,
+  '50': 0.12,
+  MISS: 0
+}
+
+export const JUDGMENT_ACC_WEIGHT: Record<JudgmentType, number> = {
+  MAX: 1.0,
+  '300': 1.0,
+  '200': 2 / 3,
+  '100': 1 / 3,
+  '50': 1 / 6,
+  MISS: 0
+}
+
+export const JUDGMENT_COLORS: Record<JudgmentType, string> = {
+  MAX: '#fde047',
+  '300': '#38bdf8',
+  '200': '#4ade80',
+  '100': '#a78bfa',
+  '50': '#fb923c',
+  MISS: '#f43f5e'
+}
+
+export const MIDI_IMPORT_CONFIG = {
+  CHORD_MERGE_WINDOW_MS: 18,
+  HOLD_NOTE_MIN_DURATION_MS: 320,
+  LEAD_IN_MS: 1800,
+  OUTRO_PAD_MS: 1400,
+  MIN_MIDI_NOTE: 21,
+  MAX_MIDI_NOTE: 108
+} as const
+
+export const AUDIO_CONFIG = {
+  MAX_POLYPHONY: 48,
+  ATTACK_SEC: 0.008,
+  DECAY_SEC: 0.38,
+  SUSTAIN_LEVEL: 0.3,
+  RELEASE_SEC: 0.24,
+  DEFAULT_TAP_DURATION_MS: 420
+} as const
+
+export const STORAGE_KEYS = {
+  SETTINGS: 'premiano.settings.v1',
+  IMPORTED_SONGS: 'premiano.importedSongs.v1',
+  SCORES: 'premiano.scores.v1',
+  PLAY_COUNTS: 'premiano.playCounts.v1'
+} as const
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  keyBindings: LANES_12K.map((lane) => lane.defaultKey),
+  approachTimeMs: SCROLL_CONFIG.DEFAULT_APPROACH_MS,
+  masterVolume: 0.78,
+  audioOffsetMs: 0,
+  showKeyLabels: true,
+  showNotePitchTag: true
+}
+
+export const PLAYER_PROFILE = {
+  name: 'Premiano',
+  countryCode: 'CN'
+} as const

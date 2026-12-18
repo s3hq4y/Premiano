@@ -1,0 +1,918 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { Pause, Play, RotateCcw, ArrowLeft, Volume2 } from 'lucide-vue-next'
+import {
+  AUDIO_CONFIG,
+  JUDGMENT_ACC_WEIGHT,
+  JUDGMENT_COLORS,
+  JUDGMENT_SCORE_WEIGHT,
+  JUDGMENT_WINDOWS_MS,
+  LANES_12K
+} from '@/config/gameConfig'
+import { audioEngine } from '@/engine/audioEngine'
+import type {
+  ChartNote,
+  GameSettings,
+  GameplayResult,
+  JudgmentType,
+  LaneIndex,
+  ModState,
+  SongDifficulty,
+  SongItem
+} from '@/types/game'
+import {
+  calculateGrade,
+  formatDurationMs,
+  formatKeyLabel,
+  getPianoKeyboardLayout,
+  midiToNoteName
+} from '@/utils/musicTheory'
+
+interface RuntimeNote extends ChartNote {
+  hit: boolean
+  missed: boolean
+  holding: boolean
+  holdCompleted: boolean
+  voiceKey?: string
+}
+
+const props = defineProps<{
+  song: SongItem
+  difficulty: SongDifficulty
+  settings: GameSettings
+  mods: ModState
+}>()
+
+const emit = defineEmits<{
+  (e: 'finish', result: GameplayResult): void
+  (e: 'exit'): void
+}>()
+
+const isPaused = ref(false)
+const currentTimeMs = ref(0)
+const score = ref(0)
+const combo = ref(0)
+const maxCombo = ref(0)
+const lastJudgment = ref<{ type: JudgmentType; deltaMs: number | null; seq: number } | null>(null)
+const pressedLanes = reactive<boolean[]>(Array(12).fill(false))
+
+const judgmentCounts = reactive<Record<JudgmentType, number>>({
+  MAX: 0,
+  '300': 0,
+  '200': 0,
+  '100': 0,
+  '50': 0,
+  MISS: 0
+})
+
+let runtimeNotes: RuntimeNote[] = []
+let rafId: number | null = null
+let startPerfMs = 0
+let pausedAtMs = 0
+let totalJudged = 0
+let accWeightSum = 0
+let rawScoreSum = 0
+let finishedEmitted = false
+let seqCounter = 0
+
+const totalUnits = computed(() => {
+  return props.difficulty.notes.reduce((sum, n) => sum + (n.durationMs > 0 ? 2 : 1), 0)
+})
+
+const accuracy = computed(() => {
+  if (totalJudged === 0) return 100
+  return Number(((accWeightSum / totalJudged) * 100).toFixed(2))
+})
+
+const progressPercent = computed(() => {
+  return Math.min(100, Math.max(0, (currentTimeMs.value / Math.max(1, props.song.durationMs)) * 100))
+})
+
+const keyboardLayout = computed(() => getPianoKeyboardLayout(props.mods.mirror))
+const whiteKeyItems = computed(() => keyboardLayout.value.filter((k) => !k.isBlack))
+const blackKeyItems = computed(() => keyboardLayout.value.filter((k) => k.isBlack))
+
+const keyToLane = computed(() => {
+  const map = new Map<string, LaneIndex>()
+  for (let i = 0; i < 12; i++) {
+    const key = props.settings.keyBindings[i]
+    if (key) map.set(key.toLowerCase(), i as LaneIndex)
+  }
+  return map
+})
+
+const visibleNotes = ref<
+  Array<{
+    id: string
+    lane: LaneIndex
+    isBlack: boolean
+    leftPct: number
+    widthPct: number
+    headProgress: number
+    tailProgress: number
+    isHold: boolean
+    holding: boolean
+    pitchTag: string
+  }>
+>([])
+
+function initRun() {
+  audioEngine.stopAll()
+  runtimeNotes = props.difficulty.notes.map((n) => ({
+    ...n,
+    hit: false,
+    missed: false,
+    holding: false,
+    holdCompleted: false
+  }))
+  score.value = 0
+  combo.value = 0
+  maxCombo.value = 0
+  totalJudged = 0
+  accWeightSum = 0
+  rawScoreSum = 0
+  lastJudgment.value = null
+  finishedEmitted = false
+  judgmentCounts.MAX = 0
+  judgmentCounts['300'] = 0
+  judgmentCounts['200'] = 0
+  judgmentCounts['100'] = 0
+  judgmentCounts['50'] = 0
+  judgmentCounts.MISS = 0
+  pressedLanes.fill(false)
+  currentTimeMs.value = 0
+  isPaused.value = false
+  startPerfMs = performance.now()
+}
+
+function recordJudgment(type: JudgmentType, deltaMs: number | null = null) {
+  judgmentCounts[type] += 1
+  totalJudged += 1
+  accWeightSum += JUDGMENT_ACC_WEIGHT[type]
+  rawScoreSum += JUDGMENT_SCORE_WEIGHT[type]
+
+  if (type === 'MISS') {
+    combo.value = 0
+  } else {
+    combo.value += 1
+    if (combo.value > maxCombo.value) maxCombo.value = combo.value
+  }
+
+  const maxUnits = Math.max(1, totalUnits.value)
+  score.value = Math.round((rawScoreSum / maxUnits) * 1000000)
+  lastJudgment.value = { type, deltaMs, seq: ++seqCounter }
+}
+
+function judgeDelta(absDelta: number): JudgmentType {
+  if (absDelta <= JUDGMENT_WINDOWS_MS.MAX) return 'MAX'
+  if (absDelta <= JUDGMENT_WINDOWS_MS['300']) return '300'
+  if (absDelta <= JUDGMENT_WINDOWS_MS['200']) return '200'
+  if (absDelta <= JUDGMENT_WINDOWS_MS['100']) return '100'
+  if (absDelta <= JUDGMENT_WINDOWS_MS['50']) return '50'
+  return 'MISS'
+}
+
+function handleLanePress(lane: LaneIndex) {
+  if (isPaused.value || props.mods.autoPlay) return
+  pressedLanes[lane] = true
+
+  const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  let candidate: RuntimeNote | null = null
+  let bestAbs = Infinity
+
+  for (const note of runtimeNotes) {
+    if (note.lane !== lane || note.hit || note.missed) continue
+    const delta = note.timeMs - nowSongMs
+    const abs = Math.abs(delta)
+    if (abs <= JUDGMENT_WINDOWS_MS.MISS && abs < bestAbs) {
+      bestAbs = abs
+      candidate = note
+    }
+    if (note.timeMs - nowSongMs > JUDGMENT_WINDOWS_MS.MISS) break
+  }
+
+  if (candidate) {
+    const deltaMs = Math.round(nowSongMs - candidate.timeMs)
+    const j = judgeDelta(bestAbs)
+    candidate.hit = true
+    const playDur =
+      candidate.durationMs > 0 ? candidate.durationMs + 180 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+    candidate.voiceKey = audioEngine.playNotes(
+      candidate.midiNotes,
+      candidate.velocity,
+      playDur,
+      `note_${candidate.id}`
+    )
+
+    if (j !== 'MISS' && candidate.durationMs > 0) {
+      candidate.holding = true
+    }
+    recordJudgment(j, deltaMs)
+  } else {
+    audioEngine.playNotes([LANES_12K[lane].fallbackMidi], 0.55, 280, `free_${lane}`)
+  }
+}
+
+function handleLaneRelease(lane: LaneIndex) {
+  pressedLanes[lane] = false
+  if (isPaused.value || props.mods.autoPlay) return
+
+  const nowSongMs = currentTimeMs.value - props.settings.audioOffsetMs
+  for (const note of runtimeNotes) {
+    if (note.lane === lane && note.holding && !note.holdCompleted) {
+      note.holding = false
+      note.holdCompleted = true
+      if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+
+      const endMs = note.timeMs + note.durationMs
+      const remaining = endMs - nowSongMs
+      if (remaining <= JUDGMENT_WINDOWS_MS['200']) {
+        recordJudgment(remaining <= JUDGMENT_WINDOWS_MS['300'] ? 'MAX' : '300', Math.round(-remaining))
+      } else if (remaining <= JUDGMENT_WINDOWS_MS.MISS + 90) {
+        recordJudgment('100', Math.round(-remaining))
+      } else {
+        recordJudgment('MISS', null)
+      }
+    }
+  }
+}
+
+function finishGame() {
+  if (finishedEmitted) return
+  finishedEmitted = true
+  audioEngine.stopAll()
+  const activeMods: string[] = []
+  if (props.mods.autoPlay) activeMods.push('AutoPlay')
+  if (props.mods.noFail) activeMods.push('NoFail')
+  if (props.mods.mirror) activeMods.push('Mirror')
+
+  emit('finish', {
+    song: props.song,
+    difficulty: props.difficulty,
+    score: score.value,
+    accuracy: accuracy.value,
+    maxCombo: maxCombo.value,
+    grade: calculateGrade(accuracy.value, judgmentCounts.MISS > 0),
+    judgments: { ...judgmentCounts },
+    mods: activeMods,
+    passed: true
+  })
+}
+
+function tick(nowPerf: number) {
+  if (!isPaused.value) {
+    const elapsed = nowPerf - startPerfMs
+    currentTimeMs.value = elapsed
+    const approach = props.settings.approachTimeMs
+    const judgeTime = elapsed - props.settings.audioOffsetMs
+
+    for (const note of runtimeNotes) {
+      if (props.mods.autoPlay) {
+        if (!note.hit && judgeTime >= note.timeMs) {
+          note.hit = true
+          pressedLanes[note.lane] = true
+          const playDur =
+            note.durationMs > 0 ? note.durationMs + 160 : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+          note.voiceKey = audioEngine.playNotes(
+            note.midiNotes,
+            note.velocity,
+            playDur,
+            `auto_${note.id}`
+          )
+          recordJudgment('MAX', 0)
+          if (note.durationMs > 0) {
+            note.holding = true
+          } else {
+            window.setTimeout(() => {
+              pressedLanes[note.lane] = false
+            }, 95)
+          }
+        }
+        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
+          note.holding = false
+          note.holdCompleted = true
+          pressedLanes[note.lane] = false
+          if (note.voiceKey) audioEngine.releaseVoice(note.voiceKey)
+          recordJudgment('MAX', 0)
+        }
+      } else {
+        if (!note.hit && !note.missed && judgeTime - note.timeMs > JUDGMENT_WINDOWS_MS.MISS) {
+          note.missed = true
+          recordJudgment('MISS', null)
+          if (note.durationMs > 0) {
+            note.holdCompleted = true
+            recordJudgment('MISS', null)
+          }
+        }
+        if (note.holding && !note.holdCompleted && judgeTime >= note.timeMs + note.durationMs) {
+          note.holding = false
+          note.holdCompleted = true
+          recordJudgment('MAX', 0)
+        }
+      }
+    }
+
+    const layout = keyboardLayout.value
+    const nextVisible: typeof visibleNotes.value = []
+    for (const note of runtimeNotes) {
+      if (note.missed) continue
+      if (note.hit && note.durationMs === 0) continue
+      if (note.holdCompleted) continue
+
+      const endMs = note.timeMs + note.durationMs
+      if (note.timeMs - judgeTime > approach) break
+      if (endMs - judgeTime < -240 && !note.holding) continue
+
+      const rawHead = 1 - (note.timeMs - judgeTime) / approach
+      const headProgress = note.holding ? 1 : rawHead
+      const tailProgress = 1 - (endMs - judgeTime) / approach
+      const geom = layout[note.lane]
+
+      nextVisible.push({
+        id: note.id,
+        lane: note.lane,
+        isBlack: geom.isBlack,
+        leftPct: geom.laneLeftPct,
+        widthPct: geom.laneWidthPct,
+        headProgress,
+        tailProgress,
+        isHold: note.durationMs > 0,
+        holding: note.holding,
+        pitchTag: note.midiNotes.map(midiToNoteName).join('+')
+      })
+    }
+    visibleNotes.value = nextVisible
+
+    if (elapsed >= props.song.durationMs) {
+      finishGame()
+      return
+    }
+  }
+  rafId = window.requestAnimationFrame(tick)
+}
+
+function togglePause() {
+  if (isPaused.value) {
+    startPerfMs += performance.now() - pausedAtMs
+    isPaused.value = false
+  } else {
+    pausedAtMs = performance.now()
+    isPaused.value = true
+    audioEngine.stopAll()
+    pressedLanes.fill(false)
+  }
+}
+
+function retry() {
+  initRun()
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    togglePause()
+    return
+  }
+  if (e.repeat) return
+  const key = e.key === ' ' ? 'space' : e.key.toLowerCase()
+  const lane = keyToLane.value.get(key)
+  if (lane !== undefined) {
+    e.preventDefault()
+    handleLanePress(lane)
+  }
+}
+
+function onKeyUp(e: KeyboardEvent) {
+  const key = e.key === ' ' ? 'space' : e.key.toLowerCase()
+  const lane = keyToLane.value.get(key)
+  if (lane !== undefined) {
+    e.preventDefault()
+    handleLaneRelease(lane)
+  }
+}
+
+onMounted(() => {
+  void audioEngine.unlock()
+  initRun()
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  rafId = window.requestAnimationFrame(tick)
+})
+
+onUnmounted(() => {
+  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
+  audioEngine.stopAll()
+})
+</script>
+
+<template>
+  <div class="gameplay-root">
+    <div class="gp-bg" :style="{ backgroundImage: `url(${song.coverSvgDataUrl})` }" />
+    <div class="gp-dim" />
+
+    <header class="gp-hud">
+      <div class="hud-left">
+        <button class="hud-btn" @click="togglePause" title="暂停 (ESC)">
+          <Pause :size="16" />
+        </button>
+        <div>
+          <div class="hud-title">{{ song.title }}</div>
+          <div class="hud-sub">
+            {{ difficulty.name }} · 下落用时 <strong>{{ settings.approachTimeMs }}ms</strong>
+            <span v-if="mods.autoPlay" class="auto-pill">AUTOPLAY</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div class="progress-track">
+          <div class="progress-fill" :style="{ width: `${progressPercent}%` }" />
+        </div>
+        <div class="time-readout">
+          {{ formatDurationMs(currentTimeMs) }} / {{ formatDurationMs(song.durationMs) }}
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="score-box">{{ score.toString().padStart(7, '0') }}</div>
+        <div class="acc-box">{{ accuracy.toFixed(2) }}%</div>
+      </div>
+    </header>
+
+    <div class="stage-wrap">
+      <div class="highway-frame">
+        <!-- Falling Note Highway (Aligned 1:1 to Piano Keys) -->
+        <div class="lanes-area">
+          <div
+            v-for="item in keyboardLayout"
+            :key="item.lane"
+            class="lane-col"
+            :class="{
+              black: item.isBlack,
+              pressed: pressedLanes[item.lane]
+            }"
+            :style="{ left: `${item.laneLeftPct}%`, width: `${item.laneWidthPct}%` }"
+          >
+            <div class="lane-beam" v-if="pressedLanes[item.lane]" />
+          </div>
+
+          <div class="notes-layer">
+            <template v-for="note in visibleNotes" :key="note.id">
+              <div
+                v-if="note.isHold"
+                class="hold-body"
+                :class="{ black: note.isBlack, holding: note.holding }"
+                :style="{
+                  left: `${note.leftPct}%`,
+                  width: `${note.widthPct}%`,
+                  top: `${Math.max(-5, note.tailProgress * 100)}%`,
+                  height: `${Math.max(0, (Math.min(1.02, note.headProgress) - Math.max(-0.05, note.tailProgress)) * 100)}%`
+                }"
+              />
+              <div
+                class="note-head"
+                :class="{ black: note.isBlack, holding: note.holding }"
+                :style="{
+                  left: `${note.leftPct}%`,
+                  width: `${note.widthPct}%`,
+                  top: `${note.headProgress * 100}%`
+                }"
+              >
+                <span v-if="settings.showNotePitchTag" class="note-pitch">{{ note.pitchTag }}</span>
+              </div>
+            </template>
+          </div>
+
+          <div class="center-feedback" v-if="combo > 0 || lastJudgment">
+            <div v-if="combo > 0" class="combo-num">{{ combo }}</div>
+            <div
+              v-if="lastJudgment"
+              :key="lastJudgment.seq"
+              class="judgment-word"
+              :style="{ color: JUDGMENT_COLORS[lastJudgment.type] }"
+            >
+              {{ lastJudgment.type }}
+              <span v-if="lastJudgment.deltaMs !== null" class="delta-ms">
+                {{ lastJudgment.deltaMs >= 0 ? `+${lastJudgment.deltaMs}` : lastJudgment.deltaMs }}ms
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Piano Fallboard Felt & Strike Judgment Rail -->
+        <div class="piano-rail" />
+
+        <!-- Realistic 3D Piano Keyboard (7 White Keys + 5 Elevated Black Keys) -->
+        <div class="piano-keyboard">
+          <button
+            v-for="wk in whiteKeyItems"
+            :key="wk.lane"
+            class="piano-white-key"
+            :class="{ pressed: pressedLanes[wk.lane] }"
+            :style="{ left: `${wk.keyLeftPct}%`, width: `${wk.keyWidthPct}%` }"
+            @pointerdown.prevent="handleLanePress(wk.lane)"
+            @pointerup.prevent="handleLaneRelease(wk.lane)"
+            @pointerleave="pressedLanes[wk.lane] && handleLaneRelease(wk.lane)"
+          >
+            <span class="wk-pitch">{{ LANES_12K[wk.lane].pitchClass }}</span>
+            <span v-if="settings.showKeyLabels" class="wk-keycap">
+              {{ formatKeyLabel(settings.keyBindings[wk.lane]) }}
+            </span>
+          </button>
+
+          <button
+            v-for="bk in blackKeyItems"
+            :key="bk.lane"
+            class="piano-black-key"
+            :class="{ pressed: pressedLanes[bk.lane] }"
+            :style="{ left: `${bk.keyLeftPct}%`, width: `${bk.keyWidthPct}%` }"
+            @pointerdown.prevent="handleLanePress(bk.lane)"
+            @pointerup.prevent="handleLaneRelease(bk.lane)"
+            @pointerleave="pressedLanes[bk.lane] && handleLaneRelease(bk.lane)"
+          >
+            <span class="bk-lip" />
+            <span class="bk-pitch">{{ LANES_12K[bk.lane].pitchClass }}</span>
+            <span v-if="settings.showKeyLabels" class="bk-keycap">
+              {{ formatKeyLabel(settings.keyBindings[bk.lane]) }}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="isPaused" class="pause-overlay">
+      <div class="pause-card">
+        <h2>已暂停</h2>
+        <p>{{ song.title }} — {{ difficulty.name }}</p>
+        <div class="pause-actions">
+          <button class="p-btn primary" @click="togglePause"><Play :size="16" /> 继续演奏</button>
+          <button class="p-btn" @click="retry"><RotateCcw :size="16" /> 重新开始</button>
+          <button class="p-btn danger" @click="emit('exit')"><ArrowLeft :size="16" /> 返回选歌</button>
+        </div>
+        <div class="pause-volume">
+          <Volume2 :size="15" />
+          <span>音量 {{ Math.round(settings.masterVolume * 100) }}%</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.gameplay-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #05070e;
+}
+.gp-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.28;
+  filter: blur(10px);
+}
+.gp-dim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 45%, rgba(8, 12, 22, 0.55), rgba(4, 6, 12, 0.94));
+}
+.gp-hud {
+  position: relative;
+  z-index: 10;
+  height: 54px;
+  padding: 0 22px;
+  display: grid;
+  grid-template-columns: 1fr 280px 1fr;
+  align-items: center;
+  background: rgba(8, 12, 20, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.hud-left { display: flex; align-items: center; gap: 12px; }
+.hud-btn {
+  width: 34px; height: 34px; border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08); color: #fff;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.hud-title { font-size: 15px; font-weight: 800; }
+.hud-sub { font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
+.hud-sub strong { color: #f472b6; }
+.auto-pill {
+  background: #38bdf8; color: #090d16; padding: 1px 6px; border-radius: 4px;
+  font-size: 10px; font-weight: 900;
+}
+.hud-center { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.progress-track {
+  width: 100%; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); overflow: hidden;
+}
+.progress-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #fb923c); }
+.time-readout { font-size: 11px; color: #cbd5e1; font-variant-numeric: tabular-nums; }
+.hud-right { display: flex; align-items: baseline; justify-content: flex-end; gap: 16px; }
+.score-box { font-size: 28px; font-weight: 900; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+.acc-box { font-size: 16px; font-weight: 700; color: #a3e635; font-variant-numeric: tabular-nums; }
+
+.stage-wrap {
+  position: relative;
+  z-index: 5;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  padding: 0 14px 10px;
+}
+.highway-frame {
+  width: min(820px, 100%);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #03060d 0%, #071022 100%);
+  border-left: 3px solid #1e293b;
+  border-right: 3px solid #1e293b;
+  border-bottom: 4px solid #090d16;
+  border-radius: 0 0 10px 10px;
+  box-shadow: 0 0 60px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+}
+.lanes-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.lane-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.18);
+}
+.lane-col.black {
+  background: rgba(2, 6, 15, 0.62);
+}
+.lane-col.pressed {
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.04) 0%, rgba(56, 189, 248, 0.24) 100%);
+}
+.lane-col.black.pressed {
+  background: linear-gradient(180deg, rgba(251, 146, 60, 0.04) 0%, rgba(251, 146, 60, 0.26) 100%);
+}
+.lane-beam {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 30%, rgba(255, 255, 255, 0.18) 100%);
+  pointer-events: none;
+}
+
+.notes-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.note-head {
+  position: absolute;
+  height: 24px;
+  transform: translateY(-50%);
+  padding: 0 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.note-head::before {
+  content: '';
+  position: absolute;
+  inset: 1px 3px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 45%, #0284c7 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2px 12px rgba(56, 189, 248, 0.65), inset 0 2px 2px rgba(255, 255, 255, 0.6);
+}
+.note-head.black::before {
+  background: linear-gradient(180deg, #fed7aa 0%, #fb923c 45%, #ea580c 100%);
+  border-color: rgba(255, 237, 213, 0.9);
+  box-shadow: 0 2px 12px rgba(251, 146, 60, 0.7), inset 0 2px 2px rgba(255, 255, 255, 0.55);
+}
+.note-head.holding::before {
+  box-shadow: 0 0 18px #fde047;
+  border-color: #fde047;
+}
+.note-pitch {
+  position: relative;
+  z-index: 2;
+  font-size: 10px;
+  font-weight: 900;
+  color: #082f49;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.note-head.black .note-pitch {
+  color: #431407;
+}
+
+.hold-body {
+  position: absolute;
+  padding: 0 8px;
+}
+.hold-body::before {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.35), rgba(14, 165, 233, 0.82));
+  border-left: 1px solid rgba(255, 255, 255, 0.45);
+  border-right: 1px solid rgba(255, 255, 255, 0.45);
+}
+.hold-body.black::before {
+  background: linear-gradient(180deg, rgba(251, 146, 60, 0.35), rgba(234, 88, 12, 0.85));
+}
+.hold-body.holding::before {
+  filter: brightness(1.28);
+}
+
+.center-feedback {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  pointer-events: none;
+  z-index: 8;
+}
+.combo-num {
+  font-size: 54px;
+  font-weight: 900;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.85);
+}
+.judgment-word {
+  margin-top: 6px;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.9);
+}
+.delta-ms {
+  display: block;
+  font-size: 11px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+/* Piano Fallboard Strike Rail */
+.piano-rail {
+  height: 10px;
+  background: linear-gradient(180deg, #475569 0%, #0f172a 45%, #7f1d1d 85%, #090d16 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.85);
+  position: relative;
+  z-index: 5;
+}
+
+/* Realistic 3D Piano Keyboard */
+.piano-keyboard {
+  position: relative;
+  height: 168px;
+  background: #0b0e14;
+  user-select: none;
+}
+
+.piano-white-key {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  border: 1px solid #94a3b8;
+  border-top: none;
+  border-radius: 0 0 7px 7px;
+  background: linear-gradient(180deg, #cbd5e1 0%, #f8fafc 8%, #ffffff 86%, #cbd5e1 96%, #94a3b8 100%);
+  box-shadow: inset 0 6px 10px rgba(15, 23, 42, 0.16), inset 0 -4px 0 rgba(100, 116, 139, 0.45);
+  color: #1e293b;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 10px;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 0.04s ease, filter 0.06s ease;
+}
+
+.piano-white-key.pressed {
+  transform: translateY(3px);
+  background: linear-gradient(180deg, #bae6fd 0%, #e0f2fe 20%, #7dd3fc 90%, #38bdf8 100%);
+  box-shadow: inset 0 8px 16px rgba(2, 132, 199, 0.35), 0 0 18px rgba(56, 189, 248, 0.65);
+  color: #082f49;
+}
+
+.wk-pitch {
+  font-size: 12px;
+  font-weight: 800;
+  opacity: 0.72;
+}
+
+.wk-keycap {
+  font-size: 16px;
+  font-weight: 900;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.piano-black-key {
+  position: absolute;
+  top: 0;
+  height: 62%;
+  z-index: 3;
+  border: 1px solid #09090b;
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(180deg, #18181b 0%, #27272a 18%, #09090b 82%, #1f2937 100%);
+  box-shadow:
+    0 6px 10px rgba(0, 0, 0, 0.62),
+    inset 2px 0 2px rgba(255, 255, 255, 0.14),
+    inset -2px 0 2px rgba(255, 255, 255, 0.1),
+    inset 0 -9px 6px rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 10px;
+  gap: 1px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.04s ease, box-shadow 0.06s ease;
+}
+
+.bk-lip {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 3px;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+.piano-black-key.pressed {
+  transform: translateY(3px);
+  background: linear-gradient(180deg, #9a3412 0%, #ea580c 25%, #fb923c 88%, #fed7aa 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), 0 0 18px rgba(251, 146, 60, 0.85);
+  color: #fff;
+}
+
+.bk-pitch {
+  position: relative;
+  z-index: 1;
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.bk-keycap {
+  position: relative;
+  z-index: 1;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(5, 8, 16, 0.82);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pause-card {
+  width: min(380px, 90%);
+  background: #111827;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  padding: 24px;
+  text-align: center;
+}
+.pause-card h2 { margin: 0 0 6px; }
+.pause-card p { margin: 0 0 18px; font-size: 13px; color: var(--text-muted); }
+.pause-actions { display: flex; flex-direction: column; gap: 10px; }
+.p-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 42px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.p-btn.primary { background: linear-gradient(135deg, #38bdf8, #0284c7); border-color: #7dd3fc; }
+.p-btn.danger { background: rgba(244, 63, 94, 0.18); border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+.pause-volume {
+  margin-top: 16px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: 12px; color: var(--text-muted);
+}
+</style>

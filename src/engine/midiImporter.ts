@@ -1,0 +1,209 @@
+import { Midi } from '@tonejs/midi'
+import { MIDI_IMPORT_CONFIG } from '@/config/gameConfig'
+import type { ChartNote, LaneIndex, SongDifficulty, SongItem } from '@/types/game'
+import { generateCoverSvgDataUrl } from '@/utils/coverGenerator'
+import { midiToLane } from '@/utils/musicTheory'
+
+interface RawMidiEvent {
+  midi: number
+  timeMs: number
+  durationMs: number
+  velocity: number
+}
+
+function estimateStarRating(notes: ChartNote[], totalMs: number): number {
+  if (notes.length === 0) return 1.0
+  const activeSeconds = Math.max(4, totalMs / 1000)
+  const avgNps = notes.length / activeSeconds
+
+  let peakNps = 0
+  let left = 0
+  for (let right = 0; right < notes.length; right++) {
+    while (notes[right].timeMs - notes[left].timeMs > 1000) {
+      left++
+    }
+    peakNps = Math.max(peakNps, right - left + 1)
+  }
+
+  const raw = 0.9 + avgNps * 0.42 + peakNps * 0.18
+  return Number(Math.max(1.0, Math.min(9.9, raw)).toFixed(2))
+}
+
+function buildChartNotesFromRaw(events: RawMidiEvent[], prefix: string): ChartNote[] {
+  if (events.length === 0) return []
+  const sorted = [...events].sort((a, b) => a.timeMs - b.timeMs || a.midi - b.midi)
+  const minTime = sorted[0].timeMs
+  const leadIn = MIDI_IMPORT_CONFIG.LEAD_IN_MS
+
+  const normalized = sorted.map((ev) => ({
+    ...ev,
+    timeMs: Math.round(ev.timeMs - minTime + leadIn)
+  }))
+
+  const perLaneLast = new Map<LaneIndex, ChartNote>()
+  const result: ChartNote[] = []
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ev = normalized[i]
+    const lane = midiToLane(ev.midi)
+    const isHold = ev.durationMs >= MIDI_IMPORT_CONFIG.HOLD_NOTE_MIN_DURATION_MS
+    const noteDuration = isHold ? Math.round(ev.durationMs) : 0
+    const prev = perLaneLast.get(lane)
+
+    if (prev && Math.abs(ev.timeMs - prev.timeMs) <= MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS) {
+      if (!prev.midiNotes.includes(ev.midi)) {
+        prev.midiNotes.push(ev.midi)
+        prev.midiNotes.sort((a, b) => a - b)
+      }
+      prev.velocity = Math.max(prev.velocity, ev.velocity)
+      prev.durationMs = Math.max(prev.durationMs, noteDuration)
+      continue
+    }
+
+    if (prev && prev.durationMs > 0 && ev.timeMs <= prev.timeMs + prev.durationMs + 45) {
+      prev.durationMs = Math.max(0, ev.timeMs - prev.timeMs - 55)
+      if (prev.durationMs < MIDI_IMPORT_CONFIG.HOLD_NOTE_MIN_DURATION_MS) {
+        prev.durationMs = 0
+      }
+    }
+
+    const chartNote: ChartNote = {
+      id: `${prefix}_${i}_${lane}`,
+      lane,
+      timeMs: ev.timeMs,
+      durationMs: noteDuration,
+      midiNotes: [ev.midi],
+      velocity: ev.velocity
+    }
+    perLaneLast.set(lane, chartNote)
+    result.push(chartNote)
+  }
+
+  return result
+}
+
+const PALETTES = [
+  { primary: '#2563eb', secondary: '#ec4899' },
+  { primary: '#7c3aed', secondary: '#06b6d4' },
+  { primary: '#db2777', secondary: '#f59e0b' },
+  { primary: '#059669', secondary: '#38bdf8' }
+]
+
+export async function parseMidiFileToSong(file: File): Promise<SongItem> {
+  const buffer = await file.arrayBuffer()
+  const midi = new Midi(buffer)
+
+  const cleanFileTitle = file.name.replace(/\.(mid|midi)$/i, '').trim()
+  const headerName = midi.name?.trim()
+  const title = headerName && headerName.length > 1 ? headerName : cleanFileTitle || '未命名 MIDI 曲目'
+  const bpm = Math.round(midi.header.tempos[0]?.bpm ?? 120)
+
+  const pitchedEvents: RawMidiEvent[] = []
+  const allEvents: RawMidiEvent[] = []
+
+  for (const track of midi.tracks) {
+    const isPercussion = track.channel === 9
+    for (const note of track.notes) {
+      if (note.midi < MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE || note.midi > MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE) {
+        continue
+      }
+      const ev: RawMidiEvent = {
+        midi: note.midi,
+        timeMs: note.time * 1000,
+        durationMs: note.duration * 1000,
+        velocity: note.velocity
+      }
+      allEvents.push(ev)
+      if (!isPercussion) {
+        pitchedEvents.push(ev)
+      }
+    }
+  }
+
+  const chosenEvents = pitchedEvents.length > 0 ? pitchedEvents : allEvents
+  if (chosenEvents.length === 0) {
+    throw new Error('该 MIDI 文件中未检测到可用的音符数据')
+  }
+
+  const songId = `midi_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  const fullNotes = buildChartNotesFromRaw(chosenEvents, `${songId}_full`)
+
+  const lastNoteEnd = fullNotes.reduce<number>(
+    (max, n) => Math.max(max, n.timeMs + n.durationMs),
+    MIDI_IMPORT_CONFIG.LEAD_IN_MS
+  )
+  const durationMs = lastNoteEnd + MIDI_IMPORT_CONFIG.OUTRO_PAD_MS
+
+  const tapCount = fullNotes.filter((n) => n.durationMs === 0).length
+  const holdCount = fullNotes.filter((n) => n.durationMs > 0).length
+  const starRating = estimateStarRating(fullNotes, durationMs - MIDI_IMPORT_CONFIG.LEAD_IN_MS)
+
+  const difficulties: SongDifficulty[] = [
+    {
+      id: `${songId}_12k`,
+      name: '[12K] MIDI Full Mapping',
+      mapper: 'MIDI Importer',
+      starRating,
+      od: Number(Math.min(9.5, Math.max(4.5, 4.5 + starRating * 0.55)).toFixed(1)),
+      notes: fullNotes,
+      tapCount,
+      holdCount
+    }
+  ]
+
+  const richTracks = midi.tracks.filter((t) => t.channel !== 9 && t.notes.length >= 12)
+  if (richTracks.length >= 2) {
+    const leadTrack = [...richTracks].sort((a, b) => {
+      const avgA = a.notes.reduce((s, n) => s + n.midi, 0) / a.notes.length
+      const avgB = b.notes.reduce((s, n) => s + n.midi, 0) / b.notes.length
+      return avgB - avgA
+    })[0]
+    const leadRaw: RawMidiEvent[] = leadTrack.notes
+      .filter((n) => n.midi >= MIDI_IMPORT_CONFIG.MIN_MIDI_NOTE && n.midi <= MIDI_IMPORT_CONFIG.MAX_MIDI_NOTE)
+      .map((n) => ({
+        midi: n.midi,
+        timeMs: n.time * 1000,
+        durationMs: n.duration * 1000,
+        velocity: n.velocity
+      }))
+    const leadNotes = buildChartNotesFromRaw(leadRaw, `${songId}_melody`)
+    if (leadNotes.length > 0 && leadNotes.length < fullNotes.length * 0.9) {
+      difficulties.unshift({
+        id: `${songId}_melody`,
+        name: '[12K] Lead Track',
+        mapper: 'MIDI Importer',
+        starRating: estimateStarRating(leadNotes, durationMs - MIDI_IMPORT_CONFIG.LEAD_IN_MS),
+        od: 6.5,
+        notes: leadNotes,
+        tapCount: leadNotes.filter((n) => n.durationMs === 0).length,
+        holdCount: leadNotes.filter((n) => n.durationMs > 0).length
+      })
+    }
+  }
+
+  const seed = title.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 17)
+  const palette = PALETTES[seed % PALETTES.length]
+
+  return {
+    id: songId,
+    title,
+    artist: file.name,
+    sourceType: 'imported',
+    statusLabel: '自制导入',
+    bpm,
+    durationMs,
+    playCount: 0,
+    favoriteCount: 1,
+    accentColor: palette.secondary,
+    description: `已将 ${chosenEvents.length} 个 MIDI 音符跨八度映射到 12K 轨道，敲击保留原始音高。`,
+    coverSvgDataUrl: generateCoverSvgDataUrl({
+      title,
+      subtitle: `12K MIDI IMPORT • ${bpm} BPM`,
+      primaryColor: palette.primary,
+      secondaryColor: palette.secondary,
+      seed
+    }),
+    difficulties
+  }
+}
+
