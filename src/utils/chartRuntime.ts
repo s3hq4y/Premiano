@@ -1,7 +1,7 @@
 import type { ChartNote, GameMode, ModState, SongDifficulty, SongItem } from '@/types/game'
 import { GAME_MODE_CONFIG, MIDI_IMPORT_CONFIG } from '@/config/gameConfig'
 import { mapPitchClassToColumn } from '@/utils/musicTheory'
-import { applyChartModifiers, normalizeColumnOverlaps } from '@/utils/chartModifier'
+import { applyChartModifiers, mergeColumnChords, normalizeColumnOverlaps } from '@/utils/chartModifier'
 
 export interface RuntimeChart {
   /** Notes the player must hit (includes auto-played arpeggio/chord-reduced notes removed). */
@@ -55,8 +55,12 @@ export function buildRuntimeChart(
 ): RuntimeChart {
   const modeConfig = GAME_MODE_CONFIG[mode]
   const mapped = mapNotesToMode(difficulty.notes, mode)
+  // 4K/7K collapse several pitch classes into one column; fold same-column
+  // notes inside the chord window so one key press covers the whole chord.
+  const merged =
+    mode === '12K' ? mapped : mergeColumnChords(mapped, MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS)
   const normalized = normalizeColumnOverlaps(
-    mapped,
+    merged,
     MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS,
     55,
     MIDI_IMPORT_CONFIG.HOLD_NOTE_MIN_DURATION_MS

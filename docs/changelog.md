@@ -1,5 +1,11 @@
 # 变更日志
 
+## 未发布 — 4K/7K 同列和弦合并
+
+- 修复 4K/7K 模式多个音高类压入同一列后未重新合并、导致一次按键只能命中其中一个其余判 MISS（观感上像自动演奏抢判定）的问题。
+- `chartModifier.ts` 新增 `mergeColumnChords(notes, chordWindowMs)`：同列和弦窗口内的音符合并为多音高音符，不修改源数据。
+- `buildRuntimeChart` 在非 12K 模式先执行 `mergeColumnChords` 再执行 `normalizeColumnOverlaps`。
+- 新增两项测试（19 项通过）。
 按时间倒序记录主要功能演进。完整提交见 `git log`。
 
 ## 950db30 — 模式化难度重算与自动演奏视觉收尾

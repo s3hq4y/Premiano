@@ -5,17 +5,18 @@
 `buildRuntimeChart(difficulty, song, mode, mods)`（`src/utils/chartRuntime.ts`）：
 
 1. **模式映射** `mapNotesToMode`：`12K` 直接返回；`7K`/`4K` 用 `mapPitchClassToColumn(mode, lane)` 改写 `lane`（`lane` 即音高类）。返回新数组，不修改源。
-2. **同列重叠截断** `normalizeColumnOverlaps(mapped, CHORD_MERGE_WINDOW_MS, 55, HOLD_NOTE_MIN_DURATION_MS)`：
+2. **同列和弦合并** `mergeColumnChords(mapped, CHORD_MERGE_WINDOW_MS)`（仅非 12K）：4K/7K 把多个音高类压到同一列后，同一列内落在和弦窗口内的音符会合并为一个多音高音符（`midiNotes` 合并排序、力度与时长取最大），使一次按键覆盖整个和弦；12K 不做此步。
+3. **同列重叠截断** `normalizeColumnOverlaps(mapped, CHORD_MERGE_WINDOW_MS, 55, HOLD_NOTE_MIN_DURATION_MS)`：
    - 先克隆全部音符再按时间排序，避免污染源谱面。
    - 按列记录上一个音符；若其 `durationMs > 0` 且新音符落在 `prev.timeMs + prev.durationMs + gapMs` 内，则把前一个长条截短为 `cut = n.timeMs - prev.timeMs - gapMs`；`cut < minHoldMs` 时退化为 `durationMs = 0`（单点），**不删除音符**。
-3. **难度削减** `applyChartModifiers(normalized, { chordLimit, chordWindowMs, arpeggioThresholdMs, beatMs })`：
+4. **难度削减** `applyChartModifiers(normalized, { chordLimit, chordWindowMs, arpeggioThresholdMs, beatMs })`：
    - `chordLimit`：模组为 `-1` 时取 `GAME_MODE_CONFIG[mode].defaultChordLimit`。
    - `beatMs = 60000 / max(20, song.bpm)`。
    - 内部先 `reduceChords`（多押削减），再 `extractAutoArpeggios`（短间隔自动演奏，`ARPEGGIO_SUBDIVISION = 4`，即每 16 分音符保留一个玩家音；`chordToleranceMs` 传入和弦窗口以保留同和弦音符）。
    - 被削减的音符进入 `autoNotes`。
-4. **统计**：仅对 `playerNotes` 统计 `tapCount`（`durationMs === 0`）、`holdCount`、`totalUnits`（长条 2，`holdOff` 时 1）。
-5. **星级**：`estimateStarRating(playerNotes, max(4000, song.durationMs))`，公式 `clamp(1.0, 9.9, 0.9 + avgNps*0.42 + peakNps*0.18)`；`avgNps = notes.length / max(4, totalMs/1000)`，`peakNps` 为任意 1 秒滑动窗口内音符数最大值。
-6. **难度名**：`formatDifficultyName(name, mode)` → `[模式] ${stripModePrefix(name)}`，`stripModePrefix` 去除 `[12K]` 等前缀。
+5. **统计**：仅对 `playerNotes` 统计 `tapCount`（`durationMs === 0`）、`holdCount`、`totalUnits`（长条 2，`holdOff` 时 1）。
+6. **星级**：`estimateStarRating(playerNotes, max(4000, song.durationMs))`，公式 `clamp(1.0, 9.9, 0.9 + avgNps*0.42 + peakNps*0.18)`；`avgNps = notes.length / max(4, totalMs/1000)`，`peakNps` 为任意 1 秒滑动窗口内音符数最大值。
+7. **难度名**：`formatDifficultyName(name, mode)` → `[模式] ${stripModePrefix(name)}`，`stripModePrefix` 去除 `[12K]` 等前缀。
 
 > 自动演奏音符（`autoNotes`）不计入 `judgmentCounts` 与 `totalUnits`，因此不计入准确率与分数。
 

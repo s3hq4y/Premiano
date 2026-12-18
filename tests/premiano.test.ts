@@ -13,6 +13,7 @@ import {
 import {
   applyChartModifiers,
   extractAutoArpeggios,
+  mergeColumnChords,
   normalizeColumnOverlaps,
   reduceChords
 } from '../src/utils/chartModifier'
@@ -316,6 +317,59 @@ describe('Premiano multi-mode mapping and chart modifiers', () => {
     // Gap far enough apart leaves the hold intact.
     const out3 = normalizeColumnOverlaps([mk('h3', 0, 60, 2000), mk('n3', 3000, 72)], 18, 55, 320)
     expect(out3[0].durationMs).toBe(2000)
+  })
+
+  test('mergeColumnChords folds same-column notes inside the chord window into one multi-pitch note', () => {
+    // Same column after remap: both notes use lane 0, offset 8ms apart.
+    const c = mk('c', 0, 60)
+    const d = mk('d', 8, 72)
+    const merged = mergeColumnChords([c, d], 18)
+    expect(merged.length).toBe(1)
+    expect(merged[0].midiNotes).toEqual([60, 72])
+    expect(c.midiNotes).toEqual([60]) // source untouched
+    // Outside the window stays separate.
+    expect(mergeColumnChords([mk('a', 0, 60), mk('b', 40, 72)], 18).length).toBe(2)
+  })
+
+  test('buildRuntimeChart merges same-column chords in 4K so one press covers all pitches', () => {
+    const difficulty: SongDifficulty = {
+      id: 'd4k',
+      name: '[12K] Collapsed',
+      mapper: 'test',
+      starRating: 3,
+      od: 6,
+      // C(0), C#(1), D(2) all map to 4K column 0; E(4) maps to column 1.
+      notes: [mk('c', 0, 60), mk('c#', 5, 61), mk('d', 10, 62)],
+      tapCount: 3,
+      holdCount: 0
+    }
+    const song = {
+      id: 's4k',
+      title: 'Collapsed',
+      artist: 'Test',
+      sourceType: 'builtin',
+      statusLabel: 'Builtin',
+      bpm: 120,
+      durationMs: 10000,
+      playCount: 0,
+      favoriteCount: 0,
+      coverSvgDataUrl: '',
+      difficulties: [difficulty]
+    } as SongItem
+    const mods = {
+      autoPlay: false, noFail: false, mirror: false, holdOff: false, halfTime: false, daycore: false,
+      noRelease: false, hardRock: false, suddenDeath: false, perfect: false, doubleTime: false,
+      nightcore: false, fadeIn: false, hidden: false, cover: false, flashlight: false,
+      accuracyChallenge: false, cinema: false, difficultyAdjust: false, difficultyAdjustWindowScale: 1,
+      chordLimit: 0, arpeggioAutoMs: 0
+    } as ModState
+    const chart = buildRuntimeChart(difficulty, song, '4K', mods)
+    // All three pitch classes (C, C#, D) map to 4K column 0 and merge into one note.
+    expect(chart.playerNotes.length).toBe(1)
+    expect(chart.playerNotes[0].midiNotes).toEqual([60, 61, 62])
+    expect(chart.tapCount).toBe(1)
+    expect(chart.autoNotes.length).toBe(0)
+    expect(difficulty.notes.length).toBe(3)
   })
 
   test('buildRuntimeChart recalculates name, stars and counts excluding auto notes', () => {

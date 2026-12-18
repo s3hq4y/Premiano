@@ -19,6 +19,28 @@ export interface ChartModifierResult {
   autoArpeggioCount: number
 }
 
+/** Merge notes that landed in the same column within the chord window after a mode remap. */
+export function mergeColumnChords(notes: ChartNote[], chordWindowMs: number): ChartNote[] {
+  const sorted = notes.map((n) => ({ ...n, midiNotes: [...n.midiNotes] })).sort((a, b) => a.timeMs - b.timeMs || a.midiNotes[0] - b.midiNotes[0])
+  const result: ChartNote[] = []
+  const lastByLane = new Map<number, ChartNote>()
+  for (const n of sorted) {
+    const prev = lastByLane.get(n.lane)
+    if (prev && Math.abs(n.timeMs - prev.timeMs) <= chordWindowMs) {
+      for (const m of n.midiNotes) {
+        if (!prev.midiNotes.includes(m)) prev.midiNotes.push(m)
+      }
+      prev.midiNotes.sort((a, b) => a - b)
+      prev.velocity = Math.max(prev.velocity, n.velocity)
+      prev.durationMs = Math.max(prev.durationMs, n.durationMs)
+      continue
+    }
+    result.push(n)
+    lastByLane.set(n.lane, n)
+  }
+  return result
+}
+
 /** Conservative overlap resolution: truncate holds that overlap later notes in the same column. */
 export function normalizeColumnOverlaps(
   notes: ChartNote[],

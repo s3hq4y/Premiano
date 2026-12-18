@@ -81,6 +81,10 @@
 选项：`chordLimit`、`chordWindowMs`、`arpeggioThresholdMs`、`beatMs`。
 结果：`playerNotes`、`autoNotes`、`reducedChordCount`、`autoArpeggioCount`。
 
+### chartModifier 导出函数
+
+`normalizeColumnOverlaps`、`mergeColumnChords`（同列和弦合并，4K/7K 重映射后使用）、`reduceChords`、`extractAutoArpeggios`、`applyChartModifiers`。
+
 ### MidiSongOptions
 
 `id`、`title`、`artist` 及可选 `sourceType`、`statusLabel`、`description`、`officialStar`、`playCount`、`favoriteCount`。
