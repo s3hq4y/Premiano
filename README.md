@@ -1,7 +1,7 @@
-# Premiano (12K 钢琴下落式音游)
+# Premiano (钢琴下落式音游 · 4K / 7K / 12K)
 
 <p align="center">
-  <b>基于 Bun + Vue 3 + TypeScript 构建的 12 键下落式钢琴节奏游戏</b><br>
+  <b>基于 Bun + Vue 3 + TypeScript 构建的 4K / 7K / 12K 下落式钢琴节奏游戏</b><br>
   融合 osu!(lazer) 选歌美学与经典手机端钢琴音游（如《极品钢琴》）手感
 </p>
 
@@ -26,8 +26,11 @@
   - 全屏背景自适应渲染、左侧谱面信息与本地排行榜切换、个人最佳高亮。
   - 右侧弧形曲目轮播列表、彩虹渐变难度星级滑块、曲名/BPM/星级实时排序与搜索。
 - 🛠️ **模组与结算**
-  - 支持 **AutoPlay**（自动演奏/曲目试听）、**NoFail**（不败模式）、**Mirror**（左右镜像轨道）。
+  - 支持 **AutoPlay**、**NoFail**、**Mirror** 等 19 项布尔模组，以及多押上限、短间隔自动演奏两项难度削减滑杆。
   - 包含判定统计（MAX / 300 / 200 / 100 / 50 / MISS）、准确率、连击数、评级判定及本地成绩记录。
+- 🕹️ **多模式与难度重算**
+  - 4K / 7K / 12K 三种模式随时切换，键位与键盘布局随模式切换并持久化。
+  - 自动演奏音符（和弦削减 + 密集琶音）不计入击打数与难度星级；难度名、星级、单点/长条数按当前模式与模组实时重算。
 
 ---
 
@@ -58,25 +61,36 @@ bun run build
 
 ```text
 Premiano/
-├── reference/            # 选歌参考图与初始需求规格
+├── docs/                 # 项目文档（架构、玩法、模组、导入、音频、UI、存储、测试、变更日志）
+├── public/               # 内置曲库清单 builtin_manifest.json 与转换后的 MIDI
+├── reference/            # 选歌参考图与初始需求规格（不入库）
+├── scripts/              # 极品钢琴 .pm 解析与内置曲库批量生成脚本
 ├── src/
-│   ├── config/           # 键位、判定窗口、音频包络等外置配置
-│   ├── data/             # 内置谱面定义 (12K测试曲 & 致爱丽丝)
-│   ├── engine/           # Web Audio 钢琴音色合成器 & MIDI 解析导入引擎
+│   ├── config/           # 键位、判定窗口、模式、音频包络等外置配置
+│   ├── data/             # 仓库内置校准谱面 (12K 测试曲 & 致爱丽丝)
+│   ├── engine/           # Web Audio 钢琴音色合成器、MIDI 解析、内置曲库懒加载
 │   ├── types/            # 领域类型定义
-│   ├── utils/            # 音乐理论、钢琴键盘几何计算、封面生成、存储
+│   ├── utils/            # 乐理与键盘几何、谱面削减、运行时谱面、封面、存储
 │   ├── components/
 │   │   ├── SongSelectView.vue  # osu!lazer 风格选歌大厅
-│   │   ├── GameplayView.vue    # 12K 钢琴下落式游玩引擎
-│   │   ├── SettingsModal.vue   # 12K 钢琴改键与速度设置面板
+│   │   ├── GameplayView.vue    # 下落式游玩引擎（4K/7K/12K）
+│   │   ├── ModSelectView.vue   # 模组选择与难度削减滑杆
+│   │   ├── SettingsModal.vue   # 改键与速度设置面板（随模式变化）
 │   │   └── ResultView.vue      # 结算与评级面板
-│   ├── App.vue           # 根组件
+│   ├── App.vue           # 根组件（屏幕路由与全局状态）
 │   └── main.ts           # 入口
 └── tests/                # Bun 单元测试套件
 ```
 
 ---
 
+## 📚 文档
+
+项目文档位于 [`docs/`](./docs/README.md)，涵盖架构、领域模型、配置、游玩引擎、模组、MIDI 导入、音频、UI、存储、测试与变更日志。
+
+---
+
 ## 📄 License
 
 MIT
+
