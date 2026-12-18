@@ -4,7 +4,14 @@ import { Midi } from '@tonejs/midi'
 import { getBuiltinSongs } from '../src/data/builtinSongs'
 import { parseMidiBufferToSong, parseMidiFileToSong } from '../src/engine/midiImporter'
 import { generateHallImpulseChannels, synthesizePianoNoteSamples } from '../src/engine/pianoSynth'
-import { getPianoKeyboardLayout } from '../src/utils/musicTheory'
+import {
+  getModeKeyboardLayout,
+  getModeKeyBindings,
+  getPianoKeyboardLayout,
+  mapPitchClassToColumn
+} from '../src/utils/musicTheory'
+import { applyChartModifiers, extractAutoArpeggios, reduceChords } from '../src/utils/chartModifier'
+import type { ChartNote, GameMode } from '../src/types/game'
 
 describe('Premiano 12K core logic', () => {
   test('builtin songs include 12K diagnostic and simple piano piece', () => {
@@ -182,5 +189,108 @@ describe('Premiano 内置曲库 (极品钢琴全量导入)', () => {
         expect(midi).toBeLessThanOrEqual(108)
       }
     }
+  })
+})
+
+describe('Premiano multi-mode mapping and chart modifiers', () => {
+  test('7K maps white keys to themselves and black keys onto middle white keys', () => {
+    const expected = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6]
+    for (let pc = 0; pc < 12; pc++) {
+      expect(mapPitchClassToColumn('7K', pc)).toBe(expected[pc])
+    }
+    const layout7 = getModeKeyboardLayout('7K', false)
+    expect(layout7.length).toBe(7)
+    expect(layout7.map((k) => k.pitchClass)).toEqual(['C', 'D', 'E', 'F', 'G', 'A', 'B'])
+  })
+
+  test('4K maps 12 pitch classes into 4 columns and tiles 0..100%', () => {
+    const expected = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3]
+    for (let pc = 0; pc < 12; pc++) {
+      expect(mapPitchClassToColumn('4K', pc)).toBe(expected[pc])
+    }
+    const layout4 = getModeKeyboardLayout('4K', false)
+    expect(layout4.length).toBe(4)
+    expect(layout4[0].laneLeftPct).toBe(0)
+    expect(layout4[3].laneLeftPct + layout4[3].laneWidthPct).toBeCloseTo(100, 5)
+  })
+
+  test('mode key bindings fall back to mode defaults when lengths mismatch', () => {
+    expect(getModeKeyBindings('7K', ['d', 'f', 'g', 'h', 'j', 'k', 'l'])).toEqual([
+      'd',
+      'f',
+      'g',
+      'h',
+      'j',
+      'k',
+      'l'
+    ])
+    expect(getModeKeyBindings('4K', ['z', 'x']).length).toBe(4)
+    const modes: GameMode[] = ['4K', '7K', '12K']
+    for (const m of modes) {
+      expect(getModeKeyBindings(m, []).length).toBe(getModeKeyboardLayout(m, false).length)
+    }
+  })
+
+  const mk = (id: string, timeMs: number, midi: number, durationMs = 0): ChartNote => ({
+    id,
+    lane: (midi % 12) as ChartNote['lane'],
+    timeMs,
+    durationMs,
+    midiNotes: [midi],
+    velocity: 0.8
+  })
+
+  test('reduceChords keeps bass and next-lowest note when chord exceeds limit', () => {
+    const notes = [mk('a', 0, 60), mk('b', 1, 64), mk('c', 2, 67), mk('d', 3, 72)]
+    const { kept, removed, reducedChordCount } = reduceChords(notes, 2, 18)
+    expect(reducedChordCount).toBe(1)
+    expect(kept.map((n) => n.id).sort()).toEqual(['a', 'b'])
+    expect(removed.map((n) => n.id).sort()).toEqual(['c', 'd'])
+  })
+
+  test('reduceChords is a no-op when limit <= 0 or within limit', () => {
+    const notes = [mk('a', 0, 60), mk('b', 1, 64)]
+    expect(reduceChords(notes, 0, 18).removed.length).toBe(0)
+    expect(reduceChords(notes, 2, 18).kept.length).toBe(2)
+    expect(reduceChords(notes, 3, 18).removed.length).toBe(0)
+  })
+
+  test('extractAutoArpeggios keeps one player note per beat in dense runs', () => {
+    const notes: ChartNote[] = []
+    for (let i = 0; i <= 20; i++) {
+      notes.push(mk(`n${i}`, i * 50, 60 + (i % 12)))
+    }
+    const { player, auto } = extractAutoArpeggios(notes, 100, 500)
+    // t=0 player, then 50..450 auto (9), t=500 player, 550..950 auto (9), t=1000 player
+    expect(player.map((n) => n.timeMs)).toEqual([0, 500, 1000])
+    expect(auto.length).toBe(18)
+  })
+
+  test('extractAutoArpeggios disabled when threshold is 0', () => {
+    const notes = [mk('a', 0, 60), mk('b', 30, 62), mk('c', 60, 64)]
+    const { player, auto } = extractAutoArpeggios(notes, 0, 500)
+    expect(player.length).toBe(3)
+    expect(auto.length).toBe(0)
+  })
+
+  test('applyChartModifiers puts chord-reduced notes and arpeggios into autoNotes', () => {
+    const notes = [
+      mk('a', 0, 60),
+      mk('b', 1, 64),
+      mk('c', 2, 67),
+      mk('d', 3, 72),
+      mk('e', 40, 62),
+      mk('f', 80, 65)
+    ]
+    const result = applyChartModifiers(notes, {
+      chordLimit: 2,
+      chordWindowMs: 18,
+      arpeggioThresholdMs: 100,
+      beatMs: 500
+    })
+    expect(result.reducedChordCount).toBe(1)
+    expect(result.playerNotes.length + result.autoNotes.length).toBe(notes.length)
+    expect(result.playerNotes.map((n) => n.id)).toEqual(['a', 'b'])
+    expect(result.autoNotes.map((n) => n.id).sort()).toEqual(['c', 'd', 'e', 'f'])
   })
 })

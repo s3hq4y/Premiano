@@ -27,7 +27,7 @@ import {
 } from 'lucide-vue-next'
 import type { ModState } from '@/types/game'
 
-type BoolModKey = Exclude<keyof ModState, 'difficultyAdjustWindowScale'>
+type BoolModKey = Exclude<keyof ModState, 'difficultyAdjustWindowScale' | 'chordLimit' | 'arpeggioAutoMs'>
 
 const props = defineProps<{
   mods: ModState
@@ -126,7 +126,10 @@ const activeCount = computed(() => {
     'cinema',
     'difficultyAdjust'
   ]
-  return keys.reduce((n, key) => n + (props.mods[key] ? 1 : 0), 0)
+  const boolCount = keys.reduce((n, key) => n + (props.mods[key] ? 1 : 0), 0)
+  const tweakCount =
+    (props.mods.chordLimit !== -1 ? 1 : 0) + (props.mods.arpeggioAutoMs !== 100 ? 1 : 0)
+  return boolCount + tweakCount
 })
 
 function isOn(def: ModDef): boolean {
@@ -146,6 +149,16 @@ function toggle(def: ModDef) {
 function setWindowScale(e: Event) {
   const value = Number((e.target as HTMLInputElement).value)
   emit('update:mods', { ...props.mods, difficultyAdjustWindowScale: value })
+}
+
+function setChordLimit(e: Event) {
+  const value = Number((e.target as HTMLInputElement).value)
+  emit('update:mods', { ...props.mods, chordLimit: value })
+}
+
+function setArpeggioAutoMs(e: Event) {
+  const value = Number((e.target as HTMLInputElement).value)
+  emit('update:mods', { ...props.mods, arpeggioAutoMs: value })
 }
 
 function resetAll() {
@@ -169,7 +182,9 @@ function resetAll() {
     accuracyChallenge: false,
     cinema: false,
     difficultyAdjust: false,
-    difficultyAdjustWindowScale: 1
+    difficultyAdjustWindowScale: 1,
+    chordLimit: -1,
+    arpeggioAutoMs: 100
   })
 }
 </script>
@@ -232,6 +247,30 @@ function resetAll() {
               :value="mods.difficultyAdjustWindowScale"
               :disabled="!mods.difficultyAdjust"
               @input="setWindowScale"
+            />
+          </div>
+
+          <div v-if="cat.title === '难度削减'" class="diff-adjust-control">
+            <span>多押上限：{{ mods.chordLimit === -1 ? '按模式默认' : mods.chordLimit === 0 ? '不限' : `${mods.chordLimit} 押` }}</span>
+            <input
+              type="range"
+              min="-1"
+              max="4"
+              step="1"
+              :value="mods.chordLimit"
+              @input="setChordLimit"
+            />
+          </div>
+
+          <div v-if="cat.title === '难度削减'" class="diff-adjust-control">
+            <span>短间隔自动演奏：{{ mods.arpeggioAutoMs <= 0 ? '关闭' : `${mods.arpeggioAutoMs}ms` }}</span>
+            <input
+              type="range"
+              min="0"
+              max="300"
+              step="10"
+              :value="mods.arpeggioAutoMs"
+              @input="setArpeggioAutoMs"
             />
           </div>
         </div>

@@ -1,4 +1,4 @@
-import type { GameSettings, JudgmentType, LaneDefinition } from '@/types/game'
+import type { GameMode, GameSettings, JudgmentType, LaneDefinition } from '@/types/game'
 
 export const LANES_12K: LaneDefinition[] = [
   { index: 0, pitchClass: 'C', isBlack: false, defaultKey: 'z', fallbackMidi: 60, accentColor: '#7dd3fc' },
@@ -14,6 +14,46 @@ export const LANES_12K: LaneDefinition[] = [
   { index: 10, pitchClass: 'A#', isBlack: true, defaultKey: 'j', fallbackMidi: 70, accentColor: '#c084fc' },
   { index: 11, pitchClass: 'B', isBlack: false, defaultKey: 'm', fallbackMidi: 71, accentColor: '#5eead4' }
 ]
+
+export const GAME_MODE_ORDER: GameMode[] = ['4K', '7K', '12K']
+
+export const GAME_MODE_CONFIG = {
+  '12K': {
+    label: '12K',
+    columnCount: 12,
+    defaultKeys: ['z', 's', 'x', 'd', 'c', 'v', 'g', 'b', 'h', 'n', 'j', 'm'],
+    layoutStyle: 'piano',
+    defaultChordLimit: 2
+  },
+  '7K': {
+    label: '7K',
+    columnCount: 7,
+    defaultKeys: ['d', 'f', 'g', 'h', 'j', 'k', 'l'],
+    layoutStyle: 'white7',
+    defaultChordLimit: 0
+  },
+  '4K': {
+    label: '4K',
+    columnCount: 4,
+    defaultKeys: ['d', 'f', 'j', 'k'],
+    layoutStyle: 'flat4',
+    defaultChordLimit: 0
+  }
+} as const
+
+export const ARPEGGIO_AUTO_CONFIG = {
+  DEFAULT_THRESHOLD_MS: 100,
+  MIN_THRESHOLD_MS: 0,
+  MAX_THRESHOLD_MS: 300,
+  STEP_MS: 10
+} as const
+
+export const CHORD_LIMIT_CONFIG = {
+  AUTO: -1,
+  UNLIMITED: 0,
+  MIN_LIMIT: 1,
+  MAX_LIMIT: 4
+} as const
 
 export const SCROLL_CONFIG = {
   MIN_APPROACH_MS: 250,
@@ -122,6 +162,7 @@ export const STORAGE_KEYS = {
 } as const
 
 export const DEFAULT_SETTINGS: GameSettings = {
+  gameMode: '12K',
   keyBindings: LANES_12K.map((lane) => lane.defaultKey),
   approachTimeMs: SCROLL_CONFIG.DEFAULT_APPROACH_MS,
   masterVolume: 0.78,

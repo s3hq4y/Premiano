@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RotateCcw, Volume2, X, Keyboard, Gauge, Trash2 } from 'lucide-vue-next'
-import { DEFAULT_SETTINGS, LANES_12K, SCROLL_CONFIG } from '@/config/gameConfig'
+import { GAME_MODE_CONFIG, SCROLL_CONFIG } from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
-import type { GameSettings, LaneIndex } from '@/types/game'
-import { approachMsToSpeedRating, formatKeyLabel } from '@/utils/musicTheory'
+import type { GameMode, GameSettings, LaneIndex } from '@/types/game'
+import {
+  approachMsToSpeedRating,
+  formatKeyLabel,
+  getModeColumnFallbackMidi,
+  getModeColumnPitchClass,
+  getModeKeyboardLayout
+} from '@/utils/musicTheory'
 
 const props = defineProps<{
   settings: GameSettings
@@ -30,20 +36,31 @@ function requestClearData() {
 const listeningLane = ref<LaneIndex | null>(null)
 const conflictMessage = ref<string>('')
 
-const whiteLanes = computed(() => LANES_12K.filter((l) => !l.isBlack))
+const gameMode = computed<GameMode>(() => props.settings.gameMode)
+const modeLayout = computed(() => getModeKeyboardLayout(gameMode.value, false))
+const whiteLanes = computed(() => modeLayout.value.filter((l) => !l.isBlack))
 const blackLanesWithOffset = computed(() => {
-  // Position each black key over the gap between adjacent white keys (7 white keys total)
+  // Position black keys over the gaps between adjacent white keys.
   const offsetMap: Record<number, number> = {
-    1: 1, // C# between C(0) and D(1)
-    3: 2, // D# between D(1) and E(2)
-    6: 4, // F# between F(3) and G(4)
-    8: 5, // G# between G(4) and A(5)
-    10: 6 // A# between A(5) and B(6)
+    1: 1,
+    3: 2,
+    6: 4,
+    8: 5,
+    10: 6
   }
-  return LANES_12K.filter((l) => l.isBlack).map((lane) => ({
-    ...lane,
-    leftPercent: (offsetMap[lane.index] / 7) * 100
-  }))
+  return modeLayout.value
+    .filter((l) => l.isBlack)
+    .map((lane) => ({
+      ...lane,
+      leftPercent: (offsetMap[lane.lane] / 7) * 100
+    }))
+})
+const modeColumnCount = computed(() => modeLayout.value.length)
+const effectiveBindings = computed(() => {
+  const bindings = props.settings.keyBindings
+  return bindings.length === modeColumnCount.value
+    ? bindings
+    : [...GAME_MODE_CONFIG[gameMode.value].defaultKeys]
 })
 
 const speedRating = computed(() => approachMsToSpeedRating(props.settings.approachTimeMs))
@@ -71,7 +88,7 @@ function startListening(lane: LaneIndex) {
   listeningLane.value = lane
   conflictMessage.value = ''
   void audioEngine.unlock().then(() => {
-    audioEngine.playNotes([LANES_12K[lane].fallbackMidi], 0.75, 360)
+    audioEngine.playNotes([getModeColumnFallbackMidi(gameMode.value, lane)], 0.75, 360)
   })
 }
 
@@ -101,7 +118,7 @@ function handleKeyDown(e: KeyboardEvent) {
     // Swap keys cleanly so no duplicate bindings remain
     const oldKey = nextBindings[listeningLane.value]
     nextBindings[existingIdx] = oldKey
-    conflictMessage.value = `按键 ${formatKeyLabel(normalized)} 原先绑定于 ${LANES_12K[existingIdx].pitchClass}，已自动互换键位。`
+    conflictMessage.value = `按键 ${formatKeyLabel(normalized)} 原先绑定于 ${getModeColumnPitchClass(gameMode.value, existingIdx)}，已自动互换键位。`
   } else {
     conflictMessage.value = ''
   }
@@ -113,8 +130,8 @@ function handleKeyDown(e: KeyboardEvent) {
 
 function resetKeyBindings() {
   listeningLane.value = null
-  conflictMessage.value = '已恢复默认 12K 键位（白键 ZXCVBNM / 黑键 SDGHJ）。'
-  updateField('keyBindings', [...DEFAULT_SETTINGS.keyBindings])
+  conflictMessage.value = `已恢复默认 ${gameMode.value} 键位。`
+  updateField('keyBindings', [...GAME_MODE_CONFIG[gameMode.value].defaultKeys])
 }
 
 onMounted(() => {
@@ -133,8 +150,8 @@ onUnmounted(() => {
         <div class="title-group">
           <Keyboard :size="20" class="accent-icon" />
           <div>
-            <h2>游戏与 12K 键位设置</h2>
-            <p>自定义白键 / 黑键映射、下落滚动速度及音频参数</p>
+            <h2>游戏与 {{ gameMode }} 键位设置</h2>
+            <p>自定义键位映射、下落滚动速度及音频参数</p>
           </div>
         </div>
         <button class="close-btn" @click="emit('close')" title="关闭 (ESC)">
@@ -147,9 +164,9 @@ onUnmounted(() => {
         <section class="section-card">
           <div class="section-head">
             <div>
-              <h3>12K 钢琴键位映射</h3>
+              <h3>{{ gameMode }} 键位映射</h3>
               <p class="hint">
-                点击任意琴键后按下键盘按键即可修改；默认白键 <code>z x c v b n m</code>，黑键 <code>s d g h j</code>
+                点击任意琴键后按下键盘按键即可修改；当前模式默认键位 <code>{{ GAME_MODE_CONFIG[gameMode].defaultKeys.join(' ') }}</code>
               </p>
             </div>
             <button class="reset-btn" @click="resetKeyBindings">
@@ -162,14 +179,14 @@ onUnmounted(() => {
             <div class="white-keys-row">
               <button
                 v-for="lane in whiteLanes"
-                :key="lane.index"
+                :key="lane.lane"
                 class="piano-white-key"
-                :class="{ listening: listeningLane === lane.index }"
-                @click="startListening(lane.index)"
+                :class="{ listening: listeningLane === lane.lane }"
+                @click="startListening(lane.lane)"
               >
                 <span class="pitch-tag">{{ lane.pitchClass }}</span>
                 <span class="key-cap">
-                  {{ listeningLane === lane.index ? '请按键...' : formatKeyLabel(settings.keyBindings[lane.index]) }}
+                  {{ listeningLane === lane.lane ? '请按键...' : formatKeyLabel(effectiveBindings[lane.lane]) }}
                 </span>
               </button>
             </div>
@@ -177,15 +194,15 @@ onUnmounted(() => {
             <div class="black-keys-layer">
               <button
                 v-for="lane in blackLanesWithOffset"
-                :key="lane.index"
+                :key="lane.lane"
                 class="piano-black-key"
-                :class="{ listening: listeningLane === lane.index }"
+                :class="{ listening: listeningLane === lane.lane }"
                 :style="{ left: `${lane.leftPercent}%` }"
-                @click="startListening(lane.index)"
+                @click="startListening(lane.lane)"
               >
                 <span class="pitch-tag">{{ lane.pitchClass }}</span>
                 <span class="key-cap">
-                  {{ listeningLane === lane.index ? '...' : formatKeyLabel(settings.keyBindings[lane.index]) }}
+                  {{ listeningLane === lane.lane ? '...' : formatKeyLabel(effectiveBindings[lane.lane]) }}
                 </span>
               </button>
             </div>

@@ -1,19 +1,24 @@
-import { DEFAULT_SETTINGS, STORAGE_KEYS } from '@/config/gameConfig'
-import type { GameSettings, ScoreRecord, SongItem } from '@/types/game'
+import { DEFAULT_SETTINGS, GAME_MODE_CONFIG, GAME_MODE_ORDER, STORAGE_KEYS } from '@/config/gameConfig'
+import type { GameMode, GameSettings, ScoreRecord, SongItem } from '@/types/game'
 
 export function loadSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS)
     if (!raw) return { ...DEFAULT_SETTINGS, keyBindings: [...DEFAULT_SETTINGS.keyBindings] }
     const parsed = JSON.parse(raw) as Partial<GameSettings>
+    const gameMode: GameMode = GAME_MODE_ORDER.includes(parsed.gameMode as GameMode)
+      ? (parsed.gameMode as GameMode)
+      : DEFAULT_SETTINGS.gameMode
+    const expectedKeys = GAME_MODE_CONFIG[gameMode].columnCount
     const keyBindings =
-      Array.isArray(parsed.keyBindings) && parsed.keyBindings.length === 12
+      Array.isArray(parsed.keyBindings) && parsed.keyBindings.length === expectedKeys
         ? parsed.keyBindings
-        : [...DEFAULT_SETTINGS.keyBindings]
+        : [...GAME_MODE_CONFIG[gameMode].defaultKeys]
 
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      gameMode,
       keyBindings
     }
   } catch {

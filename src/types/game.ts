@@ -1,5 +1,7 @@
 export type LaneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11
 
+export type GameMode = '4K' | '7K' | '12K'
+
 export interface LaneDefinition {
   index: LaneIndex
   pitchClass: string
@@ -88,9 +90,12 @@ export interface ModState {
   cinema: boolean
   difficultyAdjust: boolean
   difficultyAdjustWindowScale: number
+  chordLimit: number
+  arpeggioAutoMs: number
 }
 
 export interface GameSettings {
+  gameMode: GameMode
   keyBindings: string[]
   approachTimeMs: number
   masterVolume: number

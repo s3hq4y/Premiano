@@ -4,15 +4,17 @@ import { Pause, Play, RotateCcw, ArrowLeft, Volume2 } from 'lucide-vue-next'
 import {
   AUDIO_CONFIG,
   BACKGROUND_PLAYBACK_CONFIG,
+  GAME_MODE_CONFIG,
   JUDGMENT_ACC_WEIGHT,
   JUDGMENT_COLORS,
   JUDGMENT_SCORE_WEIGHT,
   JUDGMENT_WINDOWS_MS,
-  LANES_12K
+  MIDI_IMPORT_CONFIG
 } from '@/config/gameConfig'
 import { audioEngine } from '@/engine/audioEngine'
 import type {
   ChartNote,
+  GameMode,
   GameSettings,
   GameplayResult,
   JudgmentType,
@@ -21,11 +23,15 @@ import type {
   SongDifficulty,
   SongItem
 } from '@/types/game'
+import { applyChartModifiers } from '@/utils/chartModifier'
 import {
   calculateGrade,
   formatDurationMs,
   formatKeyLabel,
-  getPianoKeyboardLayout,
+  getModeColumnFallbackMidi,
+  getModeKeyBindings,
+  getModeKeyboardLayout,
+  mapPitchClassToColumn,
   midiToNoteName
 } from '@/utils/musicTheory'
 
@@ -34,11 +40,16 @@ interface RuntimeNote extends ChartNote {
   missed: boolean
   holding: boolean
   holdCompleted: boolean
+  autoOnly: boolean
   voiceKey?: string
   audioDurationMs: number
 }
 
 interface RuntimeBackgroundNote extends ChartNote {
+  played: boolean
+}
+
+interface RuntimeAutoNote extends ChartNote {
   played: boolean
 }
 
@@ -75,6 +86,11 @@ const windowScale = computed(() => {
 
 const effectiveAuto = computed(() => props.mods.autoPlay || props.mods.cinema)
 const effectiveNoRelease = computed(() => props.mods.noRelease)
+
+const gameMode = computed<GameMode>(() => props.settings.gameMode)
+const modeConfig = computed(() => GAME_MODE_CONFIG[gameMode.value])
+const columnCount = computed(() => modeConfig.value.columnCount)
+const keyBindings = computed(() => getModeKeyBindings(gameMode.value, props.settings.keyBindings))
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -174,14 +190,15 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.max(0, (currentTimeMs.value / songDurationMs.value) * 100))
 })
 
-const keyboardLayout = computed(() => getPianoKeyboardLayout(props.mods.mirror))
+const keyboardLayout = computed(() => getModeKeyboardLayout(gameMode.value, props.mods.mirror))
 const whiteKeyItems = computed(() => keyboardLayout.value.filter((k) => !k.isBlack))
 const blackKeyItems = computed(() => keyboardLayout.value.filter((k) => k.isBlack))
 
 const keyToLane = computed(() => {
   const map = new Map<string, LaneIndex>()
-  for (let i = 0; i < 12; i++) {
-    const key = props.settings.keyBindings[i]
+  const bindings = keyBindings.value
+  for (let i = 0; i < columnCount.value; i++) {
+    const key = bindings[i]
     if (key) map.set(key.toLowerCase(), i as LaneIndex)
   }
   return map
@@ -203,10 +220,25 @@ const visibleNotes = ref<
   }>
 >([])
 
+function toModeColumn(note: ChartNote): ChartNote {
+  const column = mapPitchClassToColumn(gameMode.value, note.lane) as LaneIndex
+  return { ...note, lane: column }
+}
+
 function initRun() {
   audioEngine.stopAll()
   const timeScale = 1 / speedRate.value
-  runtimeNotes = props.difficulty.notes.map((n) => ({
+  const mappedNotes = props.difficulty.notes.map(toModeColumn)
+  const chordLimit =
+    props.mods.chordLimit === -1 ? modeConfig.value.defaultChordLimit : props.mods.chordLimit
+  const modified = applyChartModifiers(mappedNotes, {
+    chordLimit,
+    chordWindowMs: MIDI_IMPORT_CONFIG.CHORD_MERGE_WINDOW_MS,
+    arpeggioThresholdMs: props.mods.arpeggioAutoMs,
+    beatMs: 60000 / Math.max(20, props.song.bpm)
+  })
+
+  const toRuntime = (n: ChartNote, autoOnly: boolean): RuntimeNote => ({
     ...n,
     timeMs: n.timeMs * timeScale,
     midiNotes: shiftMidis(n.midiNotes),
@@ -215,8 +247,15 @@ function initRun() {
     hit: false,
     missed: false,
     holding: false,
-    holdCompleted: false
-  }))
+    holdCompleted: false,
+    autoOnly
+  })
+
+  runtimeNotes = [
+    ...modified.playerNotes.map((n) => toRuntime(n, false)),
+    ...modified.autoNotes.map((n) => toRuntime(n, true))
+  ].sort((a, b) => a.timeMs - b.timeMs)
+
   backgroundNotes = (props.difficulty.backgroundNotes ?? [])
     .map((n) => ({
       ...n,
@@ -283,7 +322,7 @@ function handleLanePress(lane: LaneIndex) {
   let bestAbs = Infinity
 
   for (const note of runtimeNotes) {
-    if (note.lane !== lane || note.hit || note.missed) continue
+    if (note.autoOnly || note.lane !== lane || note.hit || note.missed) continue
     const delta = note.timeMs - nowSongMs
     const abs = Math.abs(delta)
     if (abs <= missWindow && abs < bestAbs) {
@@ -314,7 +353,7 @@ function handleLanePress(lane: LaneIndex) {
     recordJudgment(j, deltaMs)
   } else {
     audioEngine.playNotes(
-      [Math.max(21, Math.min(108, LANES_12K[lane].fallbackMidi + pitchShift.value))],
+      [Math.max(21, Math.min(108, getModeColumnFallbackMidi(gameMode.value, lane) + pitchShift.value))],
       0.55,
       280,
       `free_${lane}`
@@ -350,6 +389,7 @@ function handleLaneRelease(lane: LaneIndex) {
 
 function finalizeRemainingNotes() {
   for (const note of runtimeNotes) {
+    if (note.autoOnly) continue
     if (!note.hit && !note.missed) {
       note.missed = true
       recordJudgment('MISS', null)
@@ -417,7 +457,7 @@ function tick(nowPerf: number) {
 
     const missWindow = JUDGMENT_WINDOWS_MS.MISS * windowScale.value
     for (const note of runtimeNotes) {
-      if (effectiveAuto.value) {
+      if (effectiveAuto.value || note.autoOnly) {
         if (!note.hit && judgeTime >= note.timeMs) {
           note.hit = true
           pressedLanes[note.lane] = true
@@ -425,11 +465,12 @@ function tick(nowPerf: number) {
             note.audioDurationMs > 0
               ? note.audioDurationMs + 160
               : AUDIO_CONFIG.DEFAULT_TAP_DURATION_MS
+          const isAutoOnly = note.autoOnly && !effectiveAuto.value
           note.voiceKey = audioEngine.playNotes(
             note.midiNotes,
-            note.velocity,
+            isAutoOnly ? note.velocity * BACKGROUND_PLAYBACK_CONFIG.VOLUME_SCALE : note.velocity,
             playDur,
-            `auto_${note.id}`
+            `${isAutoOnly ? 'arp' : 'auto'}_${note.id}`
           )
           recordJudgment('MAX', 0)
           if (note.durationMs > 0) {
@@ -485,6 +526,7 @@ function tick(nowPerf: number) {
     const layout = keyboardLayout.value
     const nextVisible: typeof visibleNotes.value = []
     for (const note of runtimeNotes) {
+      if (note.autoOnly) continue
       if (note.missed) continue
       if (note.hit && note.durationMs === 0) continue
       if (note.holdCompleted) continue
@@ -536,6 +578,15 @@ function togglePause() {
     for (const bg of backgroundNotes) {
       if (bg.timeMs > judgeTime) bg.played = false
     }
+    for (const note of runtimeNotes) {
+      if (!note.autoOnly) continue
+      if (note.timeMs > judgeTime) {
+        note.hit = false
+        note.holding = false
+        note.holdCompleted = false
+        note.voiceKey = undefined
+      }
+    }
   }
 }
 
@@ -571,7 +622,9 @@ onMounted(() => {
   initRun()
   void audioEngine.unlock().then(() => {
     const chartMidis = props.difficulty.notes.flatMap((n) => shiftMidis(n.midiNotes))
-    const fallbackMidis = shiftMidis(LANES_12K.map((l) => l.fallbackMidi))
+    const fallbackMidis = shiftMidis(
+      Array.from({ length: columnCount.value }, (_, i) => getModeColumnFallbackMidi(gameMode.value, i))
+    )
     audioEngine.prewarmNotes([...chartMidis, ...fallbackMidis])
   })
   window.addEventListener('keydown', onKeyDown)
@@ -600,6 +653,7 @@ onUnmounted(() => {
         <div>
           <div class="hud-title">{{ song.title }}</div>
           <div class="hud-sub">
+            <span class="mode-badge">{{ gameMode }}</span>
             {{ difficulty.name }} · 下落用时 <strong>{{ settings.approachTimeMs }}ms</strong>
             <span v-if="effectiveAuto" class="auto-pill">AUTOPLAY</span>
           </div>
@@ -688,8 +742,8 @@ onUnmounted(() => {
         <!-- Piano Fallboard Felt & Strike Judgment Rail -->
         <div class="piano-rail" />
 
-        <!-- Realistic 3D Piano Keyboard (7 White Keys + 5 Elevated Black Keys) -->
-        <div class="piano-keyboard">
+        <!-- Keyboard: 12K realistic piano, 7K all-white, 4K wide flat keys -->
+        <div class="piano-keyboard" :class="`kb-${modeConfig.layoutStyle}`">
           <button
             v-for="wk in whiteKeyItems"
             :key="wk.lane"
@@ -700,9 +754,9 @@ onUnmounted(() => {
             @pointerup.prevent="handleLaneRelease(wk.lane)"
             @pointerleave="pressedLanes[wk.lane] && handleLaneRelease(wk.lane)"
           >
-            <span class="wk-pitch">{{ LANES_12K[wk.lane].pitchClass }}</span>
+            <span class="wk-pitch">{{ wk.pitchClass }}</span>
             <span v-if="settings.showKeyLabels" class="wk-keycap">
-              {{ formatKeyLabel(settings.keyBindings[wk.lane]) }}
+              {{ formatKeyLabel(keyBindings[wk.lane]) }}
             </span>
           </button>
 
@@ -717,9 +771,9 @@ onUnmounted(() => {
             @pointerleave="pressedLanes[bk.lane] && handleLaneRelease(bk.lane)"
           >
             <span class="bk-lip" />
-            <span class="bk-pitch">{{ LANES_12K[bk.lane].pitchClass }}</span>
+            <span class="bk-pitch">{{ bk.pitchClass }}</span>
             <span v-if="settings.showKeyLabels" class="bk-keycap">
-              {{ formatKeyLabel(settings.keyBindings[bk.lane]) }}
+              {{ formatKeyLabel(keyBindings[bk.lane]) }}
             </span>
           </button>
         </div>
@@ -1024,6 +1078,51 @@ onUnmounted(() => {
   padding: 1px 8px;
   border-radius: 4px;
   background: rgba(15, 23, 42, 0.08);
+}
+
+.mode-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  color: #0b1020;
+  background: linear-gradient(135deg, #7dd3fc, #a5b4fc);
+  vertical-align: 1px;
+}
+
+/* 7K: all-white keyboard with a warmer tint */
+.piano-keyboard.kb-white7 {
+  background: #0b0e14;
+}
+.piano-keyboard.kb-white7 .piano-white-key {
+  border-radius: 0 0 9px 9px;
+  background: linear-gradient(180deg, #dbeafe 0%, #f8fafc 10%, #ffffff 84%, #e2e8f0 96%, #cbd5e1 100%);
+  box-shadow: inset 0 6px 10px rgba(15, 23, 42, 0.14), inset 0 -5px 0 rgba(148, 163, 184, 0.5);
+}
+.piano-keyboard.kb-white7 .piano-white-key.pressed {
+  background: linear-gradient(180deg, #bbf7d0 0%, #dcfce7 20%, #86efac 90%, #4ade80 100%);
+  box-shadow: inset 0 8px 16px rgba(22, 163, 74, 0.32), 0 0 18px rgba(74, 222, 128, 0.6);
+}
+
+/* 4K: four wide flat keys with a violet accent */
+.piano-keyboard.kb-flat4 .piano-white-key {
+  border-radius: 0 0 12px 12px;
+  background: linear-gradient(180deg, #ede9fe 0%, #faf5ff 10%, #ffffff 84%, #ede9fe 96%, #ddd6fe 100%);
+  box-shadow: inset 0 6px 12px rgba(76, 29, 149, 0.14), inset 0 -6px 0 rgba(167, 139, 250, 0.55);
+}
+.piano-keyboard.kb-flat4 .piano-white-key.pressed {
+  background: linear-gradient(180deg, #ddd6fe 0%, #f3e8ff 20%, #c084fc 90%, #a855f7 100%);
+  box-shadow: inset 0 10px 18px rgba(126, 34, 206, 0.34), 0 0 20px rgba(192, 132, 252, 0.65);
+}
+.piano-keyboard.kb-flat4 .wk-pitch {
+  font-size: 16px;
+}
+.piano-keyboard.kb-flat4 .wk-keycap {
+  font-size: 20px;
+  padding: 2px 12px;
 }
 
 .piano-black-key {

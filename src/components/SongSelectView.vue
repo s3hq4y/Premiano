@@ -28,6 +28,7 @@ import {
 import { audioEngine } from '@/engine/audioEngine'
 import type { GameSettings, ModState, ScoreRecord, SongDifficulty, SongItem } from '@/types/game'
 import { ensureSongCover } from '@/utils/coverGenerator'
+import { GAME_MODE_ORDER } from '@/config/gameConfig'
 import { approachMsToSpeedRating, formatDurationMs, formatKeyLabel } from '@/utils/musicTheory'
 
 const props = defineProps<{
@@ -51,6 +52,7 @@ const emit = defineEmits<{
   (e: 'deleteImportedSong', songId: string): void
   (e: 'update:mods', mods: ModState): void
   (e: 'updateApproachMs', ms: number): void
+  (e: 'updateGameMode', mode: GameSettings['gameMode']): void
 }>()
 
 const searchQuery = ref('')
@@ -351,10 +353,19 @@ function resetFilters() {
           <Settings :size="17" />
         </button>
         <div class="mode-strip">
-          <span class="mode-pill active" title="12K Piano Mode">
-            <Music :size="15" />
-            <span>12K PIANO</span>
-          </span>
+          <div class="mode-switch" role="group" aria-label="游戏模式">
+            <button
+              v-for="m in GAME_MODE_ORDER"
+              :key="m"
+              class="mode-pill"
+              :class="{ active: settings.gameMode === m }"
+              :title="`${m} 模式`"
+              @click="emit('updateGameMode', m)"
+            >
+              <Music :size="13" />
+              <span>{{ m }}</span>
+            </button>
+          </div>
           <button class="top-text-btn" @click="triggerFilePicker">
             <Upload :size="14" />
             导入 MIDI
@@ -738,10 +749,21 @@ function resetFilters() {
   background: rgba(255, 255, 255, 0.06); color: #fff;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
+.mode-switch {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
 .mode-pill {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 800;
-  background: rgba(56, 189, 248, 0.18); border: 1px solid #38bdf8; color: #7dd3fc;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 800;
+  border: 1px solid transparent; background: transparent; color: #94a3b8;
+  cursor: pointer; transition: background-color 0.12s ease, color 0.12s ease;
+}
+.mode-pill:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.08); }
+.mode-pill.active {
+  background: rgba(56, 189, 248, 0.2); border-color: #38bdf8; color: #7dd3fc;
 }
 .top-text-btn {
   display: inline-flex; align-items: center; gap: 6px;

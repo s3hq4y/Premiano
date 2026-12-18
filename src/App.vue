@@ -5,7 +5,7 @@ import ResultView from '@/components/ResultView.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
 import ModSelectView from '@/components/ModSelectView.vue'
 import SongSelectView from '@/components/SongSelectView.vue'
-import { PLAYER_PROFILE } from '@/config/gameConfig'
+import { GAME_MODE_CONFIG, PLAYER_PROFILE } from '@/config/gameConfig'
 import { getBuiltinSongs } from '@/data/builtinSongs'
 import { audioEngine } from '@/engine/audioEngine'
 import {
@@ -64,7 +64,9 @@ const mods = ref<ModState>({
   accuracyChallenge: false,
   cinema: false,
   difficultyAdjust: false,
-  difficultyAdjustWindowScale: 1
+  difficultyAdjustWindowScale: 1,
+  chordLimit: -1,
+  arpeggioAutoMs: 100
 })
 
 const allSongs = computed<SongItem[]>(() => {
@@ -148,6 +150,16 @@ function handleUpdateApproachMs(ms: number) {
   handleUpdateSettings({ ...settings.value, approachTimeMs: ms })
 }
 
+function handleUpdateGameMode(mode: GameSettings['gameMode']) {
+  if (mode === settings.value.gameMode) return
+  handleUpdateSettings({
+    ...settings.value,
+    gameMode: mode,
+    keyBindings: [...GAME_MODE_CONFIG[mode].defaultKeys]
+  })
+  showToast(`已切换至 ${mode} 模式`)
+}
+
 async function handleImportMidiFiles(files: FileList) {
   let importedCount = 0
   let lastNewSong: SongItem | null = null
@@ -214,7 +226,9 @@ function handleClearAllData() {
     accuracyChallenge: false,
     cinema: false,
     difficultyAdjust: false,
-    difficultyAdjustWindowScale: 1
+    difficultyAdjustWindowScale: 1,
+    chordLimit: -1,
+    arpeggioAutoMs: 100
   }
   const fallback = builtinSongs.value[0]
   selectedSongId.value = fallback.id
@@ -321,6 +335,7 @@ onMounted(() => {
       @delete-imported-song="handleDeleteImportedSong"
       @update:mods="mods = $event"
       @update-approach-ms="handleUpdateApproachMs"
+      @update-game-mode="handleUpdateGameMode"
     />
 
     <GameplayView
