@@ -7,3 +7,4 @@ PLAN.md
 reference/
 *.log
 .vscode/
+.wrangler/

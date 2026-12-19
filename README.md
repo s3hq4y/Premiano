@@ -58,6 +58,17 @@ bun run build
 
 ---
 
+### ☁️ 部署到 Cloudflare Workers
+
+本项目为纯前端应用，采用 **Workers Static Assets** 托管（无 Worker 脚本），`dist/` 直传。
+
+- 一键构建并部署：`bun run deploy`（需 Node ≥ 22.19；`scripts/deploy.ps1` 自动探测 nvm 中满足版本的 Node 并前置会话级 PATH，参数透传）
+- 首次部署前登录（浏览器授权）：`bunx wrangler login`
+- 配置文件：`wrangler.jsonc`（assets-only，SPA 回退）
+- 线上地址：<https://premiano.s9y.workers.dev>
+
+---
+
 ## 📂 项目结构
 
 ```text
